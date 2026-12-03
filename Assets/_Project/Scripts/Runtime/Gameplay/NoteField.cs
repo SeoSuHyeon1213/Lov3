@@ -44,6 +44,14 @@ namespace Rhythm.Gameplay
             nextSpawn = 0;
         }
 
+        /// <summary>모든 노트를 치운다(서클 모드로 바꿀 때).</summary>
+        public void Clear()
+        {
+            foreach (int i in active) Release(i);
+            active.Clear();
+            notes = null;
+        }
+
         public void OnJudged(JudgeRecord r)
         {
             if (r.IsHit)

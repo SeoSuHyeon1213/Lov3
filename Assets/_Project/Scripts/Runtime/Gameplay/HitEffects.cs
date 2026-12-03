@@ -16,7 +16,7 @@ namespace Rhythm.Gameplay
 
         const float Duration = 0.28f;
 
-        struct Fx { public SpriteRenderer ring; public SpriteRenderer flash; public float t0; public Color color; }
+        struct Fx { public SpriteRenderer ring; public SpriteRenderer flash; public float t0; public Color color; public bool round; }
 
         readonly List<Fx> live = new List<Fx>();
         readonly Stack<(SpriteRenderer, SpriteRenderer)> pool = new Stack<(SpriteRenderer, SpriteRenderer)>();
@@ -24,15 +24,21 @@ namespace Rhythm.Gameplay
         public static Color ColorOf(JudgeRecord r)
             => r.Grade == Grade.Perfect ? PerfectColor : r.IsEarly ? EarlyColor : LateColor;
 
+        /// <summary>기본 모드: 판정선 위 X 위치에 납작한 고리.</summary>
         public void Spawn(float normX, JudgeRecord r)
+            => Spawn(new Vector2(PlayfieldLayout.NormToWorldX(normX), PlayfieldLayout.LineY), r, round: false);
+
+        /// <summary>world 위치에 효과. round면 서클 모드용 둥근 고리(원 크기에서 퍼진다).</summary>
+        public void Spawn(Vector2 world, JudgeRecord r, bool round)
         {
             var (ring, flash) = pool.Count > 0 ? pool.Pop() : Create();
             ring.gameObject.SetActive(true);
             flash.gameObject.SetActive(true);
-            var pos = new Vector3(PlayfieldLayout.NormToWorldX(normX), PlayfieldLayout.LineY, 0);
+            var pos = new Vector3(world.x, world.y, 0);
             ring.transform.localPosition = pos;
             flash.transform.localPosition = pos;
-            live.Add(new Fx { ring = ring, flash = flash, t0 = Time.unscaledTime, color = ColorOf(r) });
+            flash.sprite = round ? SpriteFactory.Circle : SpriteFactory.White;
+            live.Add(new Fx { ring = ring, flash = flash, t0 = Time.unscaledTime, color = ColorOf(r), round = round });
         }
 
         void Update()
@@ -50,12 +56,18 @@ namespace Rhythm.Gameplay
                     continue;
                 }
                 float ease = 1f - (1f - k) * (1f - k);
-                fx.ring.transform.localScale = new Vector3(Mathf.Lerp(1.2f, 2.1f, ease), Mathf.Lerp(0.45f, 0.8f, ease), 1);
+                if (fx.round)
+                {
+                    float d = CircleLayout.Radius * 2f * Mathf.Lerp(1f, 1.6f, ease);
+                    fx.ring.transform.localScale = Vector3.one * d;
+                }
+                else fx.ring.transform.localScale = new Vector3(Mathf.Lerp(1.2f, 2.1f, ease), Mathf.Lerp(0.45f, 0.8f, ease), 1);
                 var c = fx.color; c.a = 1f - k;
                 fx.ring.color = c;
                 var f = fx.color; f.a = (1f - k) * 0.35f;
                 fx.flash.color = f;
-                fx.flash.transform.localScale = new Vector3(PlayfieldLayout.NoteSize.x * 1.4f, Mathf.Lerp(0.5f, 0.1f, ease), 1);
+                if (fx.round) fx.flash.transform.localScale = Vector3.one * CircleLayout.Radius * 2f * Mathf.Lerp(1f, 0.6f, ease);
+                else fx.flash.transform.localScale = new Vector3(PlayfieldLayout.NoteSize.x * 1.4f, Mathf.Lerp(0.5f, 0.1f, ease), 1);
             }
         }
 
@@ -64,11 +76,11 @@ namespace Rhythm.Gameplay
             var ring = new GameObject("HitRing").AddComponent<SpriteRenderer>();
             ring.transform.SetParent(transform, false);
             ring.sprite = SpriteFactory.Ring;
-            ring.sortingOrder = 20;
+            ring.sortingOrder = 95; // 노트(기본 10, 서클 21~90) 위, UI 캔버스(100) 아래
             var flash = new GameObject("HitFlash").AddComponent<SpriteRenderer>();
             flash.transform.SetParent(transform, false);
             flash.sprite = SpriteFactory.White;
-            flash.sortingOrder = 19;
+            flash.sortingOrder = 94;
             return (ring, flash);
         }
     }

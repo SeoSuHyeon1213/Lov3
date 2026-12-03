@@ -22,6 +22,7 @@ namespace Rhythm.Gameplay
         public float Excitement { get; set; }
 
         Camera cam;
+        readonly List<SpriteRenderer> laneOnly = new List<SpriteRenderer>();
         float builtForHalfWidth = -1;
         Transform crowdRoot;
         readonly List<(Transform t, float phase, float baseY, float amp)> crowd = new List<(Transform, float, float, float)>();
@@ -43,15 +44,21 @@ namespace Rhythm.Gameplay
             // 위치 가이드(-0.5, 0, 0.5): 판정선 위쪽만
             float guideH = PlayfieldLayout.OrthoSize - line;
             foreach (float gx in new[] { -0.5f, 0f, 0.5f })
-                Quad("Guide", SpriteFactory.White, Guide, new Vector2(PlayfieldLayout.NormToWorldX(gx), line + guideH / 2), new Vector2(0.02f, guideH), 2);
+                laneOnly.Add(Quad("Guide", SpriteFactory.White, Guide, new Vector2(PlayfieldLayout.NormToWorldX(gx), line + guideH / 2), new Vector2(0.02f, guideH), 2));
 
             // 판정선 + 번짐
             var glow = LineColor; glow.a = 0.10f;
-            Quad("LineGlow", SpriteFactory.White, glow, new Vector2(0, line), new Vector2(w, 0.16f), 3);
-            Quad("Line", SpriteFactory.White, LineColor, new Vector2(0, line), new Vector2(w, 0.05f), 4);
+            laneOnly.Add(Quad("LineGlow", SpriteFactory.White, glow, new Vector2(0, line), new Vector2(w, 0.16f), 3));
+            laneOnly.Add(Quad("Line", SpriteFactory.White, LineColor, new Vector2(0, line), new Vector2(w, 0.05f), 4));
 
             crowdRoot = new GameObject("Crowd").transform;
             crowdRoot.SetParent(transform, false);
+        }
+
+        /// <summary>서클 모드에서는 판정선과 위치 가이드를 숨긴다(배경과 관객은 그대로).</summary>
+        public void SetStyle(PlayStyle style)
+        {
+            foreach (var sr in laneOnly) sr.enabled = style == PlayStyle.Lane;
         }
 
         void LateUpdate()

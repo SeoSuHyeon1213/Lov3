@@ -17,10 +17,14 @@ namespace Rhythm.Gameplay
     ///   PressInput(이벤트 시각) → SongClock.RealtimeToSongTime → −InputOffset → 화면 X를 정규화
     ///   → TapJudgeSession.Press(t, x) → Judged 이벤트 → ScoreKeeper / NoteField / HitEffects / PlayHud
     /// 표시 경로는 판정 결과를 받기만 하고, 판정에 영향을 주지 않는다.
+    ///
+    /// 모드(PlayStyle): 기본은 X 위치로, 서클(osu 스타일)은 X·Y 거리로 판정한다.
+    /// 시간 판정(JudgeWindows, missGrace)과 점수 규칙은 두 모드가 같다.
+    /// 서클 모드의 원 위치는 같은 채보 시각에 CirclePattern이 정한다(곡마다 고정).
     /// </summary>
     public sealed class PlayController : MonoBehaviour
     {
-        enum State { Playing, Paused, Ended }
+        enum State { Choosing, Playing, Paused, Ended }
 
         [SerializeField] SongClock clock;
         [SerializeField] PressInput input;
@@ -50,6 +54,8 @@ namespace Rhythm.Gameplay
 
         StageView stage;
         NoteField noteField;
+        CircleField circleField;
+        PlayStyle style;
         HitEffects hitEffects;
         PlayHud hud;
 
@@ -73,6 +79,7 @@ namespace Rhythm.Gameplay
             stage = new GameObject("Stage").AddComponent<StageView>();
             stage.Build(cam);
             noteField = new GameObject("Notes").AddComponent<NoteField>();
+            circleField = new GameObject("Circles").AddComponent<CircleField>();
             hitEffects = new GameObject("HitEffects").AddComponent<HitEffects>();
             hud = new GameObject("Hud").AddComponent<PlayHud>();
             hud.Build(cam);
@@ -81,12 +88,37 @@ namespace Rhythm.Gameplay
             hud.RestartRequested += Begin;
             hud.NextSongRequested += NextSong;
             hud.ScreenModeToggled += ToggleScreenMode;
+            hud.ModeMenuRequested += OpenModeMenu;
+            hud.StyleChosen += ChooseStyle;
 
             screenMode = AspectMode.Saved;
             AspectMode.Apply(cam, screenMode);
 
             picker = new SongPicker(pickSeed != 0 ? pickSeed : (int?)null);
-            NextSong();
+            style = PlayStyles.Saved;
+            stage.SetStyle(style);
+            current = picker.Pick(library != null ? library.Playable() : new List<SongLibrary.Entry>(), e => e.id, null);
+            hud.SetScore(0, 0, null, hasBest: false);
+            OpenModeMenu(); // 처음에는 모드부터 고른다(마지막에 고른 모드가 강조됨)
+        }
+
+        /// <summary>모드 선택 화면을 연다. 플레이 중이었다면 멈춘다(고르면 같은 곡을 처음부터).</summary>
+        public void OpenModeMenu()
+        {
+            if (state == State.Playing || state == State.Paused) clock.Stop();
+            hud.HidePause();
+            state = State.Choosing;
+            hud.ShowModeMenu(style);
+        }
+
+        /// <summary>모드를 정하고 현재 곡을 처음부터 시작한다.</summary>
+        public void ChooseStyle(PlayStyle s)
+        {
+            style = s;
+            PlayStyles.Saved = s;
+            stage.SetStyle(s);
+            hud.HideModeMenu();
+            Begin();
         }
 
         void OnDestroy()
@@ -97,6 +129,7 @@ namespace Rhythm.Gameplay
         /// <summary>목록에서 다른 곡을 무작위로 골라 시작한다.</summary>
         public void NextSong()
         {
+            if (state == State.Choosing) return;
             var list = library != null ? library.Playable() : new List<SongLibrary.Entry>();
             current = picker.Pick(list, e => e.id, current?.id);
             Begin();
@@ -125,7 +158,7 @@ namespace Rhythm.Gameplay
                 // 마지막 노트 뒤 0.3초부터 서서히 줄여 2초에 끝낸다(곡 중간에서 끊기므로)
                 fadeStart = chart.EndTime + 0.3;
                 fadeEnd = System.Math.Max(fadeStart + 0.5, System.Math.Min(file.playEnd, chart.EndTime + 2.0));
-                sub = $"{difficulty} · {bpm:0.#} BPM · 하이라이트 {SectionSeconds(chart):0}초";
+                sub = $"{PlayStyles.NameOf(style)} · {difficulty} · {bpm:0.#} BPM · 하이라이트 {SectionSeconds(chart):0}초";
             }
             else
             {
@@ -135,18 +168,22 @@ namespace Rhythm.Gameplay
                 clipIsGenerated = true;
                 playStart = -leadIn;
                 fadeStart = fadeEnd = double.PositiveInfinity;
-                sub = $"{difficulty} · 후렴 30초";
+                sub = $"{PlayStyles.NameOf(style)} · {difficulty} · 후렴 30초";
             }
 
-            session = new TapJudgeSession(chart, JudgeWindows.Default, missGrace, PlayfieldLayout.TouchTolerance);
+            if (style == PlayStyle.Circle)
+                chart = CirclePattern.Layout(chart, songId, CircleLayout.MaxX, CircleLayout.MaxY);
+            float tolerance = style == PlayStyle.Circle ? CircleLayout.TouchTolerance : PlayfieldLayout.TouchTolerance;
+            session = new TapJudgeSession(chart, JudgeWindows.Default, missGrace, tolerance);
             session.Judged += OnJudged;
             score = new ScoreKeeper(chart.Taps.Count);
-            best = BestRecordStore.Load(BestRecordStore.KeyOf(songId, difficulty));
+            best = BestRecordStore.Load(RecordKey);
 
             songStart = chart.Sections.Count > 0 ? chart.Sections[0].Start : 0;
             songEnd = chart.EndTime + 0.5;
 
-            noteField.Init(chart);
+            if (style == PlayStyle.Circle) { noteField.Clear(); circleField.Init(chart); }
+            else { circleField.Clear(); noteField.Init(chart); }
             hud.ResetForPlay();
             hud.SetSong(songTitle, sub);
             hud.SetSections(chart.Sections, songStart, songEnd);
@@ -158,8 +195,10 @@ namespace Rhythm.Gameplay
             if (playStart < 0) clock.Play(clip, -playStart);
             else clock.PlayFrom(clip, playStart, delay: 0.2);
             state = State.Playing;
-            Debug.Log($"[Play] 시작: {songTitle} ({difficulty}, 노트 {chart.Taps.Count}, {bpm:0.##} BPM, 음원 {playStart:0.00}s부터)");
+            Debug.Log($"[Play] 시작: {songTitle} ({PlayStyles.NameOf(style)}, {difficulty}, 노트 {chart.Taps.Count}, {bpm:0.##} BPM, 음원 {playStart:0.00}s부터)");
         }
+
+        string RecordKey => BestRecordStore.KeyOf(songId, difficulty) + PlayStyles.RecordSuffix(style);
 
         static double SectionSeconds(Chart c)
             => c.Sections.Count == 0 ? 0 : c.Sections[c.Sections.Count - 1].End - c.Sections[0].Start;
@@ -174,16 +213,18 @@ namespace Rhythm.Gameplay
 
             foreach (var p in presses)
             {
-                if (!TryToPlayfieldX(p.ScreenPosition, out float x)) continue; // 플레이필드 밖(일시정지 버튼, 여백)
+                if (!TryToPlayfield(p.ScreenPosition, out Vector2 pos)) continue; // 플레이필드 밖(일시정지 버튼, 여백)
                 double t = clock.RealtimeToSongTime(p.Realtime) - InputOffset;
                 if (t < lastPressSongTime) t = lastPressSongTime;
                 lastPressSongTime = t;
-                session.Press(t, x);
+                if (style == PlayStyle.Circle) session.Press(t, pos.x, pos.y);
+                else session.Press(t, pos.x);
             }
 
             double now = clock.Now;
             session.Advance(now);
-            noteField.Tick(now);
+            if (style == PlayStyle.Circle) circleField.Tick(now);
+            else noteField.Tick(now);
             stage.Tick(BeatPhase(now));
             hud.SetProgress((float)((now - songStart) / (songEnd - songStart)));
             // 곡 중간에서 끊기므로 마지막에 음악을 서서히 줄인다
@@ -192,13 +233,15 @@ namespace Rhythm.Gameplay
             if (now > System.Math.Max(songEnd + 0.5, double.IsInfinity(fadeEnd) ? 0 : fadeEnd)) End();
         }
 
-        bool TryToPlayfieldX(Vector2 screenPos, out float x)
+        /// <summary>화면 좌표 → 판정 좌표. 기본 모드는 (X, 0), 서클 모드는 (X, Y) 정규화 좌표.</summary>
+        bool TryToPlayfield(Vector2 screenPos, out Vector2 pos)
         {
-            x = 0;
+            pos = default;
             if (!cam.pixelRect.Contains(screenPos)) return false;
             var world = cam.ScreenToWorldPoint(new Vector3(screenPos.x, screenPos.y, -cam.transform.position.z));
-            x = PlayfieldLayout.WorldToNormX(world.x);
-            return Mathf.Abs(x) <= 1.05f;
+            if (style == PlayStyle.Circle) pos = CircleLayout.ToNorm(world);
+            else pos = new Vector2(PlayfieldLayout.WorldToNormX(world.x), 0);
+            return Mathf.Abs(PlayfieldLayout.WorldToNormX(world.x)) <= 1.05f;
         }
 
         double BeatPhase(double now)
@@ -217,10 +260,21 @@ namespace Rhythm.Gameplay
         void OnJudged(JudgeRecord r)
         {
             score.Add(r);
-            float x = chart.Taps[r.NoteIndex].X;
-            noteField.OnJudged(r);
-            if (r.IsHit) hitEffects.Spawn(x, r);
-            hud.ShowJudgement(r, x);
+            if (state == State.Ended) return; // 끝낼 때 남은 노트의 Miss는 점수에만 반영(결과 화면을 가리지 않게)
+            if (style == PlayStyle.Circle)
+            {
+                circleField.OnJudged(r);
+                var world = circleField.WorldOf(r.NoteIndex);
+                if (r.IsHit) hitEffects.Spawn(world, r, round: true);
+                hud.ShowJudgementAt(r, world + new Vector2(0, -(CircleLayout.Radius + 0.4f))); // 원 바로 아래: 다음 원을 덜 가리도록
+            }
+            else
+            {
+                float x = chart.Taps[r.NoteIndex].X;
+                noteField.OnJudged(r);
+                if (r.IsHit) hitEffects.Spawn(x, r);
+                hud.ShowJudgement(r, x);
+            }
             hud.SetScore(score.DisplayScore, score.Combo, score.PaceAgainst(best?.cumulative), best != null);
 
             // 후렴 중 콤보가 이어지면 관객이 달아오른다(구간 성과 반영은 결과 화면 단계에서)
@@ -254,21 +308,21 @@ namespace Rhythm.Gameplay
 
         void End()
         {
+            state = State.Ended;
             session.Finish();
             clock.Stop();
-            state = State.Ended;
 
             int display = score.DisplayScore;
             int? previous = best?.score;
             var candidate = new BestRecord
             {
-                key = BestRecordStore.KeyOf(songId, difficulty),
+                key = RecordKey,
                 score = display,
                 maxCombo = score.MaxCombo,
                 cumulative = new List<long>(score.Cumulative).ToArray(),
             };
             bool isNew = BestRecordStore.SaveIfBetter(candidate);
-            hud.ShowEnd(display, previous, isNew, score, current != null ? $"{songTitle} · {difficulty}" : "후렴 클리어");
+            hud.ShowEnd(display, previous, isNew, score, current != null ? $"{songTitle} · {PlayStyles.NameOf(style)} · {difficulty}" : $"후렴 클리어 · {PlayStyles.NameOf(style)}");
             Debug.Log($"[Play] 끝: {display:N0}점 (이전 최고 {previous?.ToString("N0") ?? "없음"}), " +
                       $"P{score.CountOf(Grade.Perfect)} G{score.CountOf(Grade.Great)} g{score.CountOf(Grade.Good)} M{score.CountOf(Grade.Miss)}, " +
                       $"빈 입력 {session.StrayPresses}, 화면 {screenMode}");
@@ -283,7 +337,14 @@ namespace Rhythm.Gameplay
         {
             var kb = Keyboard.current;
             if (kb == null) return;
+            if (state == State.Choosing)
+            {
+                if (kb.digit1Key.wasPressedThisFrame || kb.numpad1Key.wasPressedThisFrame) ChooseStyle(PlayStyle.Lane);
+                else if (kb.digit2Key.wasPressedThisFrame || kb.numpad2Key.wasPressedThisFrame) ChooseStyle(PlayStyle.Circle);
+                return;
+            }
             if (kb.escapeKey.wasPressedThisFrame) { if (state == State.Playing) Pause(); else if (state == State.Paused) Resume(); }
+            if (kb.mKey.wasPressedThisFrame) { OpenModeMenu(); return; }
             if (kb.rKey.wasPressedThisFrame) Begin();
             if (kb.nKey.wasPressedThisFrame) NextSong();
             if (kb.tKey.wasPressedThisFrame) ToggleScreenMode();

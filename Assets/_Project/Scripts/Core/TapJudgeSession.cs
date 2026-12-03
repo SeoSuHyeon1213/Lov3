@@ -59,15 +59,22 @@ namespace Rhythm.Core
         /// 곡 시간 t에 눌린 입력을 판정한다. 범위 안의 판정되지 않은 노트 중 가장 이른 노트를 친다.
         /// 맞은 노트가 없으면 null. (위치는 보지 않는다 — 검증용 클릭 트랙에서 사용)
         /// </summary>
-        public JudgeRecord? Press(double t) => PressInternal(t, 0f, false);
+        public JudgeRecord? Press(double t) => PressInternal(t, 0f, 0f, 0);
 
         /// <summary>
         /// 곡 시간 t, 플레이필드 위치 x(-1 ~ 1)에 눌린 입력을 판정한다.
         /// 시간 범위 안이면서 위치 허용 거리 안에 있는 노트 중 가장 이른 노트를 친다.
         /// </summary>
-        public JudgeRecord? Press(double t, float x) => PressInternal(t, x, true);
+        public JudgeRecord? Press(double t, float x) => PressInternal(t, x, 0f, 1);
 
-        JudgeRecord? PressInternal(double t, float x, bool usePosition)
+        /// <summary>
+        /// 서클 모드용: 곡 시간 t, 위치 (x, y)에 눌린 입력을 판정한다.
+        /// 노트 중심과의 거리(같은 단위)가 허용 거리 안인 노트 중 가장 이른 노트를 친다.
+        /// </summary>
+        public JudgeRecord? Press(double t, float x, float y) => PressInternal(t, x, y, 2);
+
+        /// <param name="dims">0: 위치 무시, 1: X만, 2: X·Y 거리</param>
+        JudgeRecord? PressInternal(double t, float x, float y, int dims)
         {
             if (t < lastPressTime)
                 throw new ArgumentException($"입력은 시간순이어야 합니다. ({t} < {lastPressTime})", nameof(t));
@@ -82,7 +89,12 @@ namespace Rhythm.Core
                 double delta = t - notes[i].Time;
                 if (delta > windows.Good) continue;     // 이미 지난 노트 (SweepMisses 이후엔 거의 없음)
                 if (delta < -windows.Good) break;       // 아직 먼 노트, 뒤쪽은 더 멀다
-                if (usePosition && Math.Abs(notes[i].X - x) > positionTolerance) continue;
+                if (dims == 1 && Math.Abs(notes[i].X - x) > positionTolerance) continue;
+                if (dims == 2)
+                {
+                    double dx = notes[i].X - x, dy = notes[i].Y - y;
+                    if (dx * dx + dy * dy > (double)positionTolerance * positionTolerance) continue;
+                }
                 var rec = new JudgeRecord(i, Judge.GradeOf(delta, windows), delta);
                 Commit(rec);
                 return rec;

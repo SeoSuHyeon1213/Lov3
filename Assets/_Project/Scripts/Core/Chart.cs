@@ -3,16 +3,21 @@ using System.Collections.Generic;
 
 namespace Rhythm.Core
 {
-    /// <summary>탭 노트 하나. Time은 곡 시간(초), X는 플레이필드 정규화 좌표(-1 ~ 1).</summary>
+    /// <summary>
+    /// 탭 노트 하나. Time은 곡 시간(초), X는 플레이필드 정규화 좌표(-1 ~ 1).
+    /// Y는 서클 모드에서만 쓰는 세로 위치(X와 같은 단위, 0이 중앙). 기본 모드에서는 무시된다.
+    /// </summary>
     public readonly struct TapNote
     {
         public readonly double Time;
         public readonly float X;
+        public readonly float Y;
 
-        public TapNote(double time, float x = 0f)
+        public TapNote(double time, float x = 0f, float y = 0f)
         {
             Time = time;
             X = x;
+            Y = y;
         }
     }
 
