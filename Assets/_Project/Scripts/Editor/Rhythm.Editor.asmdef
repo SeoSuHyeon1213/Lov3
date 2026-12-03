@@ -1,0 +1,19 @@
+{
+    "name": "Rhythm.Editor",
+    "rootNamespace": "Rhythm.EditorTools",
+    "references": [
+        "Rhythm.Core",
+        "Rhythm.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
