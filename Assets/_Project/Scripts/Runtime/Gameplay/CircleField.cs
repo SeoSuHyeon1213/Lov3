@@ -22,7 +22,7 @@ namespace Rhythm.Gameplay
         const float FadeIn = 0.25f;
         const float MissFade = 0.3f;
         // 정렬 순서: 연결선(12) < 원들(21~90) < 판정 효과(94~95) < UI 캔버스(100)
-        const int LinkOrder = 12, MinOrder = 21, TopOrder = 88;
+        public const int LinkOrder = 12, MinOrder = 21, TopOrder = 88;
 
         sealed class View
         {

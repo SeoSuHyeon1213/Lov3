@@ -23,10 +23,15 @@ namespace Rhythm.Songs
         public double confidence;
         public SectionDto[] sections;
         public DifficultyDto[] difficulties;
+        /// <summary>반복 구절 힌트(선택). 서클 모드 배치가 반복 구간에 같은 이동 모양을 쓴다. 없으면 기존 배치 그대로.</summary>
+        public RepeatDto[] repeats;
+        /// <summary>서클 배치 규칙(선택, 없으면 1 = 기존). 2 = 동시치기 겹침 회피. Chart.CircleRule.</summary>
+        public int circleLayout;
 
         [Serializable] public struct SectionDto { public string name; public double start, end; public bool isChorus; }
         [Serializable] public struct NoteDto { public double t; public float x; }
         [Serializable] public sealed class DifficultyDto { public string name; public NoteDto[] notes; }
+        [Serializable] public struct RepeatDto { public double from, to, length; }
 
         public static SongChartFile FromJson(string json) => JsonUtility.FromJson<SongChartFile>(json);
         public string ToJson() => JsonUtility.ToJson(this, true);
@@ -48,7 +53,9 @@ namespace Rhythm.Songs
             foreach (var n in d.notes) taps.Add(new TapNote(n.t, n.x));
             var secs = new List<Section>();
             if (sections != null) foreach (var s in sections) secs.Add(new Section(s.name, s.start, s.end, s.isChorus));
-            return new Chart(taps, secs);
+            var reps = new List<PhraseRepeat>();
+            if (repeats != null) foreach (var r in repeats) reps.Add(new PhraseRepeat(r.from, r.to, r.length));
+            return new Chart(taps, secs, reps, circleLayout);
         }
     }
 }

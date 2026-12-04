@@ -40,14 +40,33 @@ namespace Rhythm.Core
         }
     }
 
+    /// <summary>
+    /// 반복 구절 힌트: [From, From+Length) 구간의 노트 묶음이 [To, To+Length)에서 같은 리듬으로 다시 나온다.
+    /// 서클 배치(CirclePattern)가 반복 구간에 같은 손 이동(원 위치 모양)을 다시 쓰는 데만 쓴다. 판정·시각과 무관.
+    /// </summary>
+    public readonly struct PhraseRepeat
+    {
+        public readonly double From, To, Length;
+        public PhraseRepeat(double from, double to, double length) { From = from; To = to; Length = length; }
+    }
+
     public sealed class Chart
     {
         public IReadOnlyList<TapNote> Taps { get; }
         public IReadOnlyList<Section> Sections { get; }
+        /// <summary>반복 구절 힌트(없으면 빈 목록). 채보 파일의 repeats.</summary>
+        public IReadOnlyList<PhraseRepeat> Repeats { get; }
+        /// <summary>
+        /// 서클 배치 규칙 번호. 1 = 기존(모든 곡의 기본), 2 = 동시치기도 아직 보이는 노트와 겹치지 않게 축을 돌림.
+        /// 채보 파일의 circleLayout(없으면 1). 바꾸면 서클 배치가 바뀌므로 채보 지문에 들어간다(1이면 지문 그대로).
+        /// </summary>
+        public int CircleRule { get; }
 
-        public Chart(IEnumerable<TapNote> taps, IEnumerable<Section> sections = null)
+        public Chart(IEnumerable<TapNote> taps, IEnumerable<Section> sections = null, IEnumerable<PhraseRepeat> repeats = null, int circleRule = 1)
         {
+            CircleRule = circleRule < 1 ? 1 : circleRule;
             Sections = sections == null ? Array.Empty<Section>() : new List<Section>(sections).ToArray();
+            Repeats = repeats == null ? Array.Empty<PhraseRepeat>() : new List<PhraseRepeat>(repeats).ToArray();
             if (taps == null) throw new ArgumentNullException(nameof(taps));
             var list = new List<TapNote>(taps);
             // 같은 시각의 노트끼리 순서가 바뀌지 않도록 안정 정렬

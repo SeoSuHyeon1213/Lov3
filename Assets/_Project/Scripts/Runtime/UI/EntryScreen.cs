@@ -21,6 +21,8 @@ namespace Rhythm.UI
             public string Difficulty;          // 마지막으로 고른 난이도(주 동작으로 강조)
             public string BestEasy, BestHard;  // 선택한 모드의 최고 기록 글자("—" = 없음)
             public string SettingsSummary;
+            public string GhostName;            // null이면 상대 줄 숨김
+            public string GhostEasy, GhostHard; // 선택한 모드에서 고스트의 최종 점수
         }
 
         public const string Easy = "쉬움", Hard = "어려움";
@@ -32,6 +34,10 @@ namespace Rhythm.UI
         GameObject root;
         Text title, meta, bestEasy, bestHard, settingsLabel, artTitle;
         Button lane, circle;
+        GameObject ghostStrip;
+        Text ghostName, ghostTarget;
+        public RectTransform GhostStrip => ghostStrip != null ? (RectTransform)ghostStrip.transform : null;
+        public string GhostTargetText => ghostTarget.text;
         public Button EasyButton { get; private set; }
         public Button HardButton { get; private set; }
         public Button LaneButton => lane;
@@ -60,7 +66,7 @@ namespace Rhythm.UI
 
             // 곡 카드
             var card = UiKit.PanelBox(Content, "SongCard").rectTransform
-                .Place(new Vector2(0.5f, 0.5f), new Vector2(0, -2), new Vector2(760, 312));
+                .Place(new Vector2(0.5f, 0.5f), new Vector2(0, 22), new Vector2(760, 312));
             card.pivot = new Vector2(0.5f, 0.5f);
 
             // 곡 아트 자리(정사각형)
@@ -99,6 +105,23 @@ namespace Rhythm.UI
             bestHard = UiKit.Label(card, "BestHard", "", UiKit.Caption, UiKit.Muted, TextAnchor.UpperCenter);
             bestHard.rectTransform.Place(new Vector2(0, 0), new Vector2(X + 212, 24), new Vector2(204, 18));
 
+            // 상대(고스트) 줄: 카드 아래. 아바타 자리 + 이름 + "고스트(미리 만든 연습 상대)" 표시 + 난이도별 목표 점수
+            var strip = UiKit.PanelBox(Content, "GhostStrip", UiKit.Surface).rectTransform
+                .Place(new Vector2(0.5f, 0.5f), new Vector2(0, -168), new Vector2(760, 52));
+            strip.pivot = new Vector2(0.5f, 0.5f);
+            ghostStrip = strip.gameObject;
+            var avatar = UiKit.Image(strip, "AvatarSlot", UiKit.Raised, rounded: true).rectTransform
+                .Place(new Vector2(0, 0.5f), new Vector2(12, 0), new Vector2(36, 36));
+            avatar.pivot = new Vector2(0, 0.5f);
+            UiKit.Outline(avatar.GetComponent<Image>(), UiKit.LateText);
+            UiKit.Label(avatar, "Initial", "G", UiKit.Heading, UiKit.LateText, TextAnchor.MiddleCenter, bold: true).rectTransform.Stretch();
+            UiKit.Label(strip, "Vs", "VS", UiKit.Caption, UiKit.LateText, TextAnchor.MiddleLeft, bold: true)
+                .rectTransform.Place(new Vector2(0, 0.5f), new Vector2(58, 0), new Vector2(26, 20)).pivot = new Vector2(0, 0.5f);
+            ghostName = UiKit.Label(strip, "Name", "", UiKit.Heading, UiKit.Text, TextAnchor.MiddleLeft, bold: true);
+            ghostName.rectTransform.Place(new Vector2(0, 0.5f), new Vector2(86, 0), new Vector2(300, 24)).pivot = new Vector2(0, 0.5f);
+            ghostTarget = UiKit.Label(strip, "Target", "", UiKit.Body, UiKit.Muted, TextAnchor.MiddleRight);
+            ghostTarget.rectTransform.Place(new Vector2(1, 0.5f), new Vector2(-16, 0), new Vector2(380, 24)).pivot = new Vector2(1, 0.5f);
+
             // 아래: 보조 동작과 키 안내
             RandomButton = UiKit.Button(Content, "Random", "무작위 곡으로 시작  (N)", UiKit.ButtonKind.Ghost, new Vector2(260, UiKit.GhostH), () => RandomRequested?.Invoke());
             ((RectTransform)RandomButton.transform).Place(new Vector2(0.5f, 0), new Vector2(0, 26), new Vector2(260, UiKit.GhostH));
@@ -123,6 +146,12 @@ namespace Rhythm.UI
             bestEasy.text = $"최고 {info.BestEasy}";
             bestHard.text = $"최고 {info.BestHard}";
             settingsLabel.text = info.SettingsSummary;
+            ghostStrip.SetActive(!string.IsNullOrEmpty(info.GhostName));
+            if (!string.IsNullOrEmpty(info.GhostName))
+            {
+                ghostName.text = $"{info.GhostName}  <size=12><color=#a49dbd>고스트 · 미리 만든 연습 상대</color></size>";
+                ghostTarget.text = $"상대 점수  쉬움 {info.GhostEasy ?? "—"} · 어려움 {info.GhostHard ?? "—"}";
+            }
             SetSelected(lane, info.Style == PlayStyle.Lane);
             SetSelected(circle, info.Style == PlayStyle.Circle);
             bool hard = info.Difficulty != Easy;

@@ -26,6 +26,8 @@ namespace Rhythm.Gameplay
 
         /// <summary>최고 기록은 모드별로 따로 둔다. 기본 모드는 예전 키를 그대로 쓴다.</summary>
         public static string RecordSuffix(PlayStyle s) => s == PlayStyle.Circle ? "__circle" : "";
+        /// <summary>기록·고스트에 적는 모드 이름.</summary>
+        public static string StyleName(PlayStyle s) => s == PlayStyle.Circle ? "circle" : "lane";
     }
 
     /// <summary>

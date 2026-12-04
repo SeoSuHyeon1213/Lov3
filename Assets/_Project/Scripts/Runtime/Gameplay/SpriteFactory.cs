@@ -8,7 +8,7 @@ namespace Rhythm.Gameplay
     /// </summary>
     public static class SpriteFactory
     {
-        static Sprite pill, circle, ring, white, rounded, vGradient;
+        static Sprite pill, circle, ring, white, rounded, vGradient, softDisc;
 
         /// <summary>4:1 알약 모양. 1×0.25 유닛.</summary>
         public static Sprite Pill => pill ? pill : pill = Make(256, 64, 256, (x, y, w, h) => RoundedRectAlpha(x, y, w, h, h / 2f));
@@ -43,6 +43,14 @@ namespace Rhythm.Gameplay
         /// <summary>세로 그라데이션: 아래는 불투명, 위로 갈수록 투명. 1×1 유닛. 색은 renderer.color로.</summary>
         public static Sprite FadeUp => vGradient ? vGradient : vGradient = Make(64, 64, 64, (x, y, w, h) => 1f - y / (h - 1f));
 
+
+        /// <summary>가운데가 불투명하고 가장자리로 부드럽게 사라지는 원. 1×1 유닛. 무대 바닥 빛·접지 그림자·어둡게 덮는 막용.</summary>
+        public static Sprite SoftDisc => softDisc ? softDisc : softDisc = Make(128, 128, 128, (x, y, w, h) =>
+        {
+            float cx = (x + 0.5f) / w * 2f - 1f, cy = (y + 0.5f) / h * 2f - 1f;
+            float d = Mathf.Sqrt(cx * cx + cy * cy);
+            return 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((d - 0.25f) / 0.75f));
+        });
 
         public static Color Hex(string hex)
         {

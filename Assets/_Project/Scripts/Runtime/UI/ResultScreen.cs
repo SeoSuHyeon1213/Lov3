@@ -23,6 +23,9 @@ namespace Rhythm.UI
             public int Perfect, Great, Good, Miss, MaxCombo, NoteCount;
             public RunReport Report;
             public PlayStyle Style;             // 타이밍 안내 문구(판정선 / 수축 링)
+            public string GhostName;            // 고스트 대전이 아니면 null
+            public int GhostScore;
+            public bool GhostIsSample;
             public double SongStart, SongEnd;   // 놓친 위치 막대의 시간축(곡 시간)
         }
 
@@ -30,6 +33,10 @@ namespace Rhythm.UI
 
         const float ColW = 372;
         GameObject root;
+        RectTransform vsBox;
+        Text vsOutcome, vsLine, vsSub;
+        public RectTransform VersusBox => vsBox;
+        public string VersusText => vsBox.gameObject.activeSelf ? $"{vsOutcome.text} | {vsLine.text} | {vsSub.text}" : "";
         Text caption, score, bestText, maxCombo, earlyLabel, exactLabel, lateLabel, timingNote, missTitle, missNote;
         Image bestChip;
         readonly Text[] tileValues = new Text[4];
@@ -37,6 +44,8 @@ namespace Rhythm.UI
         readonly List<GameObject> timingParts = new List<GameObject>(); // 표본이 없으면 숨김
         readonly List<GameObject> dynamic = new List<GameObject>();
         public Button RetryButton { get; private set; }
+        Text retryLabel;
+        public string RetryText => retryLabel.text;
         public Button MenuButton { get; private set; }
         public Button RandomButton { get; private set; }
         public RectTransform Content { get; private set; }
@@ -77,6 +86,16 @@ namespace Rhythm.UI
             }
             maxCombo = UiKit.Label(card, "MaxCombo", "", UiKit.Body, UiKit.Muted, TextAnchor.UpperLeft);
             maxCombo.rectTransform.Place(new Vector2(0, 1), new Vector2(28, -244), new Vector2(340, 20));
+
+            // 고스트 대전 결과: 승패(글자+색) · 상대 점수 · 점수 차. 개인 최고 기록 칩과 따로 둔다.
+            vsBox = UiKit.PanelBox(card, "Versus", UiKit.Raised).rectTransform.Place(new Vector2(0, 1), new Vector2(28, -276), new Vector2(344, 60));
+            vsOutcome = UiKit.Label(vsBox, "Outcome", "", 24, UiKit.Text, TextAnchor.MiddleLeft, bold: true);
+            vsOutcome.rectTransform.Place(new Vector2(0, 0.5f), new Vector2(14, 0), new Vector2(84, 32)).pivot = new Vector2(0, 0.5f);
+            vsLine = UiKit.Label(vsBox, "Line", "", UiKit.Body, UiKit.Text, TextAnchor.UpperLeft, bold: true);
+            vsLine.rectTransform.Place(new Vector2(0, 1), new Vector2(100, -10), new Vector2(236, 20));
+            vsSub = UiKit.Label(vsBox, "Sub", "", UiKit.Caption, UiKit.Muted, TextAnchor.UpperLeft);
+            vsSub.rectTransform.Place(new Vector2(0, 1), new Vector2(100, -32), new Vector2(236, 18));
+            vsBox.gameObject.SetActive(false);
             UiKit.Image(card, "Divider", UiKit.Line).rectTransform.Place(new Vector2(0, 1), new Vector2(410, -24), new Vector2(1, 312));
 
             // ---- 오른쪽: 타이밍 ----
@@ -109,8 +128,9 @@ namespace Rhythm.UI
             missNote.rectTransform.Place(new Vector2(0, 1), new Vector2(X, -274), new Vector2(ColW, 40));
 
             // ---- 동작: 다시 도전(주), 곡 선택, 무작위 곡 ----
-            RetryButton = UiKit.Button(Content, "Retry", "다시 도전  (R)", UiKit.ButtonKind.Primary, new Vector2(230, 60), () => RetryRequested?.Invoke(), 19);
+            RetryButton = UiKit.Button(Content, "Retry", "다시 도전  (R)", UiKit.ButtonKind.Primary, new Vector2(230, 60), () => RetryRequested?.Invoke(), 18);
             ((RectTransform)RetryButton.transform).Place(new Vector2(1, 0), new Vector2(-28, 22), new Vector2(230, 60));
+            retryLabel = RetryButton.GetComponentInChildren<Text>();
             MenuButton = UiKit.Button(Content, "Menu", "곡 선택  (M)", UiKit.ButtonKind.Secondary, new Vector2(170, UiKit.SecondaryH), () => MenuRequested?.Invoke());
             ((RectTransform)MenuButton.transform).Place(new Vector2(1, 0), new Vector2(-274, 28), new Vector2(170, UiKit.SecondaryH));
             RandomButton = UiKit.Button(Content, "Random", "무작위 곡  (N)", UiKit.ButtonKind.Ghost, new Vector2(150, UiKit.GhostH), () => RandomRequested?.Invoke());
@@ -145,6 +165,17 @@ namespace Rhythm.UI
             tileValues[1].text = info.Great.ToString();
             tileValues[2].text = info.Good.ToString();
             tileValues[3].text = info.Miss.ToString();
+            bool versus = !string.IsNullOrEmpty(info.GhostName);
+            vsBox.gameObject.SetActive(versus);
+            if (versus)
+            {
+                var o = Versus.Outcome(info.Score, info.GhostScore);
+                vsOutcome.text = o == VersusOutcome.Win ? "승리" : o == VersusOutcome.Lose ? "패배" : "무승부";
+                vsOutcome.color = o == VersusOutcome.Win ? UiKit.Accent : o == VersusOutcome.Lose ? UiKit.LateText : UiKit.Text;
+                vsLine.text = $"VS {info.GhostName} {info.GhostScore:N0} · {Versus.DiffText(info.Score - info.GhostScore)}";
+                vsSub.text = info.GhostIsSample ? "샘플 고스트 · 개인 기록과 따로 비교" : "고스트 · 개인 기록과 따로 비교";
+            }
+            retryLabel.text = versus ? "같은 상대와 다시 도전  (R)" : "다시 도전  (R)";
             maxCombo.text = $"최대 콤보 {info.MaxCombo} / {info.NoteCount}" + (info.Miss == 0 && info.NoteCount > 0 ? "  · 풀 콤보" : "");
 
             var r = info.Report;

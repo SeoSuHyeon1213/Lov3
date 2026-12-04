@@ -190,8 +190,10 @@ namespace Rhythm.Tests
                     Assert.IsTrue(gap == 0 || gap >= 0.18, $"노트 간격 {gap:0.000}s at {c.Taps[i].Time:0.000}");
                 }
             }
-            Assert.AreEqual(55, easy.Taps.Count);
-            Assert.AreEqual(91, hard.Taps.Count);
+            // 2026-12-04 후렴 난이도별 채보 개편(쉬움 킥·클랩 중심, 어려움 공통 4분 + 저역 8분 뒷박 + 화음 전환 동시치기):
+            // 55 → 56, 91 → 128. 근거: Reviews/edm_chorus_evidence.txt, 이전 채보 Reviews/edm.before-chorus-rework.json
+            Assert.AreEqual(56, easy.Taps.Count);
+            Assert.AreEqual(128, hard.Taps.Count);
         }
     }
 }

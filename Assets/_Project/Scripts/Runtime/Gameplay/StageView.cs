@@ -4,6 +4,21 @@ using UnityEngine;
 namespace Rhythm.Gameplay
 {
     /// <summary>
+    /// 플레이필드 안 그리기 순서(같은 정렬 레이어의 sortingOrder). 뒤 → 앞:
+    /// 배경(0~1) → 무대 공연자 묶음(바닥·그림자·조명 2, 3, 공연자 4, 어둡게 덮는 막 5) → 가이드·테두리(7) → 판정선(8~9)
+    /// → 기본 노트(10) → 서클 연결선(12)·서클(21~90) → 히트 효과(94~95) → UI 캔버스(100).
+    /// 공연자는 언제나 노트·판정선·수축 링보다 뒤에 그려진다(검수: GhostBattleCheck).
+    /// </summary>
+    public static class StageLayers
+    {
+        public const int Field = 0, FieldShade = 1;
+        public const int PerformerFloor = 2, PerformerShadow = 3, Performer = 4, PerformerVeil = 5;
+        public const int Guide = 7, LineGlow = 8, Line = 9;
+        /// <summary>공연자보다 앞이어야 하는 가장 낮은 순서(가이드). 노트(10)·서클(12~)은 그보다 위.</summary>
+        public const int ForegroundMin = Guide;
+    }
+
+    /// <summary>
     /// 정적인 무대: 플레이필드 배경, 가이드선, 판정선, 그리고 플레이필드 양옆의 관객.
     /// 관객 수는 양옆에 남는 폭에 맞춰 다시 배치된다(전체 화면에서는 많고, 16:9에서는 적다).
     /// 관객은 박자에 맞춰 살짝 들썩이고, Excitement(0~1)가 높을수록 크게 움직인다.
@@ -22,8 +37,9 @@ namespace Rhythm.Gameplay
         static readonly Color LineColor = SpriteFactory.Hex("#f4f1ff");
         static readonly Color CrowdColor = SpriteFactory.Hex("#3a3156");
         static readonly Color CrowdFloor = SpriteFactory.Hex("#2a2340");
-        static readonly Color BeamA = SpriteFactory.Hex("#3fd0c9");   // 강조색(청록)
-        static readonly Color BeamB = SpriteFactory.Hex("#b18cff");   // 보조(보라)
+        public static readonly Color BeamA = SpriteFactory.Hex("#3fd0c9");   // 강조색(청록). 무대 공연자 조명과 공유
+        public static readonly Color BeamB = SpriteFactory.Hex("#b18cff");   // 보조(보라)
+        public static readonly Color FieldColor = FieldTop;
 
         public float Excitement { get; set; }
         /// <summary>후렴이면 1. 실제 연출은 부드럽게 따라간다.</summary>
@@ -53,6 +69,32 @@ namespace Rhythm.Gameplay
         readonly List<SpriteRenderer> laneOnly = new List<SpriteRenderer>();
         float builtForHalfWidth = -1;
         Transform crowdRoot;
+        readonly List<SpriteRenderer> crowdFloors = new List<SpriteRenderer>();
+
+        /// <summary>
+        /// 무대 배경 그룹(관객·관객 바닥·양옆 조명). 무대 카메라 연출(StageCamera)이 이것만 확대한다.
+        /// 플레이필드 판(배경·가이드·판정선)은 이 그룹 밖이라 고정이다.
+        /// </summary>
+        public Transform BackdropRoot => crowdRoot;
+
+        /// <summary>
+        /// 확대·이동된 무대 바닥이 화면 가장자리를 드러내지 않는지: 관객 바닥(양쪽)의 합이 화면 좌우 끝까지 끊김 없이 덮고,
+        /// 아래 끝이 화면 아래보다 낮다(바닥은 아래가 불투명한 그라데이션이라 위쪽은 원래 열려 있다).
+        /// </summary>
+        public bool BackdropCovers(float visibleHalf)
+        {
+            if (crowdFloors.Count == 0) return true; // 양옆 공간이 없으면 바닥 없음
+            float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue;
+            float leftInner = float.MinValue, rightInner = float.MaxValue;
+            foreach (var f in crowdFloors)
+            {
+                var b = f.bounds;
+                minX = Mathf.Min(minX, b.min.x); maxX = Mathf.Max(maxX, b.max.x); minY = Mathf.Min(minY, b.min.y);
+                if (b.center.x < 0) leftInner = Mathf.Max(leftInner, b.max.x); else rightInner = Mathf.Min(rightInner, b.min.x);
+            }
+            bool noGap = leftInner >= rightInner - 1e-3f; // 두 바닥이 가운데(플레이필드 밑)에서 이어진다
+            return minX <= -visibleHalf && maxX >= visibleHalf && minY <= -PlayfieldLayout.OrthoSize && noGap;
+        }
         readonly List<(Transform t, float phase, float baseY, float amp)> crowd = new List<(Transform, float, float, float)>();
 
         public void Build(Camera camera)
@@ -64,20 +106,20 @@ namespace Rhythm.Gameplay
             float w = PlayfieldLayout.Width;
             float line = PlayfieldLayout.LineY;
 
-            Quad("Field", SpriteFactory.White, FieldTop, new Vector2(0, 0), new Vector2(w, h), 0);
-            Quad("FieldShade", SpriteFactory.FadeUp, FieldBottom, new Vector2(0, 0), new Vector2(w, h), 1);
-            edgeL = Quad("EdgeL", SpriteFactory.White, Edge, new Vector2(-w / 2, 0), new Vector2(0.03f, h), 2);
-            edgeR = Quad("EdgeR", SpriteFactory.White, Edge, new Vector2(w / 2, 0), new Vector2(0.03f, h), 2);
+            Quad("Field", SpriteFactory.White, FieldTop, new Vector2(0, 0), new Vector2(w, h), StageLayers.Field);
+            Quad("FieldShade", SpriteFactory.FadeUp, FieldBottom, new Vector2(0, 0), new Vector2(w, h), StageLayers.FieldShade);
+            edgeL = Quad("EdgeL", SpriteFactory.White, Edge, new Vector2(-w / 2, 0), new Vector2(0.03f, h), StageLayers.Guide);
+            edgeR = Quad("EdgeR", SpriteFactory.White, Edge, new Vector2(w / 2, 0), new Vector2(0.03f, h), StageLayers.Guide);
 
             // 위치 가이드(-0.5, 0, 0.5): 판정선 위쪽만
             float guideH = PlayfieldLayout.OrthoSize - line;
             foreach (float gx in new[] { -0.5f, 0f, 0.5f })
-                laneOnly.Add(Quad("Guide", SpriteFactory.White, Guide, new Vector2(PlayfieldLayout.NormToWorldX(gx), line + guideH / 2), new Vector2(0.02f, guideH), 2));
+                laneOnly.Add(Quad("Guide", SpriteFactory.White, Guide, new Vector2(PlayfieldLayout.NormToWorldX(gx), line + guideH / 2), new Vector2(0.02f, guideH), StageLayers.Guide));
 
             // 판정선 + 번짐
             var glow = LineColor; glow.a = 0.10f;
-            laneOnly.Add(Quad("LineGlow", SpriteFactory.White, glow, new Vector2(0, line), new Vector2(w, 0.16f), 3));
-            laneOnly.Add(Quad("Line", SpriteFactory.White, LineColor, new Vector2(0, line), new Vector2(w, 0.05f), 4));
+            laneOnly.Add(Quad("LineGlow", SpriteFactory.White, glow, new Vector2(0, line), new Vector2(w, 0.16f), StageLayers.LineGlow));
+            laneOnly.Add(Quad("Line", SpriteFactory.White, LineColor, new Vector2(0, line), new Vector2(w, 0.05f), StageLayers.Line));
 
             crowdRoot = new GameObject("Crowd").transform;
             crowdRoot.SetParent(transform, false);
@@ -134,6 +176,16 @@ namespace Rhythm.Gameplay
             crowd.Clear();
             beams.Clear();
             floorGlow.Clear();
+            crowdFloors.Clear();
+            // 무대 카메라 연출 중 비율이 바뀌어도 같은 자리에 다시 만든다: 단위 변환에서 만들고 연출 변환을 되돌려 놓는다
+            var keepPos = crowdRoot.localPosition; var keepScale = crowdRoot.localScale;
+            crowdRoot.localPosition = Vector3.zero; crowdRoot.localScale = Vector3.one;
+            try { BuildCrowd(visibleHalf); }
+            finally { crowdRoot.localPosition = keepPos; crowdRoot.localScale = keepScale; }
+        }
+
+        void BuildCrowd(float visibleHalf)
+        {
 
             float side = visibleHalf - PlayfieldLayout.HalfWidth;
             if (side < 0.6f) return; // 양옆 공간이 거의 없으면 관객을 두지 않는다
@@ -144,8 +196,12 @@ namespace Rhythm.Gameplay
                 float inner = PlayfieldLayout.HalfWidth + 0.35f;
                 float outer = visibleHalf - 0.35f;
                 float centerX = dir * (inner + outer) / 2f;
-                var floor = Quad("CrowdFloor", SpriteFactory.FadeUp, CrowdFloor, new Vector2(centerX, bottom + 2.35f), new Vector2(side, 4.7f), -1);
+                // 관객 바닥: 보이는 폭은 플레이필드 끝 ~ 화면 끝 그대로지만, 플레이필드 밑(가운데 0)부터 화면 밖 2까지 깔아 둔다.
+                // (플레이필드 배경이 불투명하게 덮으므로 배율 1에서는 똑같고, 무대 카메라가 확대해도 바닥 끝이 드러나지 않는다)
+                float floorOuter = visibleHalf + 2f;
+                var floor = Quad("CrowdFloor", SpriteFactory.FadeUp, CrowdFloor, new Vector2(dir * floorOuter / 2f, bottom + 2.35f), new Vector2(floorOuter, 4.7f), -1);
                 floor.transform.SetParent(crowdRoot, true);
+                crowdFloors.Add(floor);
 
                 // 후렴 조명: 바닥 번짐 + 위에서 내려오는 빔 2개(옆 공간 안에서만, 기울기는 바깥쪽)
                 var glow = Quad("ChorusFloorGlow", SpriteFactory.FadeUp, Color.clear, new Vector2(centerX, bottom + 1.6f), new Vector2(outer - inner + 0.4f, 3.2f), -1); // 플레이필드 테두리에서 0.15 떨어지게

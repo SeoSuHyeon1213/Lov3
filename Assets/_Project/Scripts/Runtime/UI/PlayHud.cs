@@ -83,6 +83,7 @@ namespace Rhythm.UI
             BuildPauseButton();
             BuildSongInfo();
             BuildCombo();
+            BuildCountdown();
             BuildPauseOverlay();
 
             Result = UiKit.Rect(transform, "Result").Stretch().gameObject.AddComponent<ResultScreen>();
@@ -117,7 +118,7 @@ namespace Rhythm.UI
 
         void BuildTopLeft()
         {
-            var root = UiKit.Rect(safe, "Score").Place(new Vector2(0, 1), new Vector2(24, -18), new Vector2(320, 70));
+            var root = UiKit.Rect(safe, "Score").Place(new Vector2(0, 1), new Vector2(24, -18), new Vector2(320, 100));
             score = UiKit.Label(root, "Value", "0", 30, UiKit.Text, TextAnchor.UpperLeft, bold: true);
             score.rectTransform.Place(new Vector2(0, 1), Vector2.zero, new Vector2(320, 36));
 
@@ -127,7 +128,69 @@ namespace Rhythm.UI
             paceChip.rectTransform.Place(new Vector2(0, 1), new Vector2(92, -40), new Vector2(76, 22));
             paceValue = UiKit.Label(paceChip.transform, "Value", "+0", UiKit.Body, UiKit.Ink, TextAnchor.MiddleCenter, bold: true);
             paceValue.rectTransform.Stretch();
+
+            // 고스트 대전 줄: 세로로 쌓는다("VS NOVA" / 점수 차 칩(앞섬·뒤짐 글자 + 색) / 고스트 현재 점수). 16:9의 좁은 왼쪽 칸(약 149)에서도 플레이필드 경계를 넘지 않게 폭 124.
+            ghostRow = UiKit.Rect(root, "Ghost").Place(new Vector2(0, 1), new Vector2(0, -66), new Vector2(124, 80));
+            ghostLabel = UiKit.Label(ghostRow, "Label", "", UiKit.Caption, UiKit.Muted, TextAnchor.MiddleLeft, bold: true);
+            ghostLabel.rectTransform.Place(new Vector2(0, 1), Vector2.zero, new Vector2(124, 20));
+            ghostChip = UiKit.Image(ghostRow, "DiffChip", UiKit.Accent, rounded: true);
+            ghostChip.rectTransform.Place(new Vector2(0, 1), new Vector2(0, -22), new Vector2(124, 28));
+            ghostDiff = UiKit.Label(ghostChip.transform, "Value", "", 15, UiKit.Ink, TextAnchor.MiddleCenter, bold: true);
+            ghostDiff.rectTransform.Stretch();
+            ghostScore = UiKit.Label(ghostRow, "GhostScore", "", UiKit.Caption, UiKit.Muted, TextAnchor.MiddleLeft);
+            ghostScore.rectTransform.Place(new Vector2(0, 1), new Vector2(0, -54), new Vector2(124, 22));
+            ghostRow.gameObject.SetActive(false);
         }
+
+        // ---------- 고스트 대전 ----------
+
+        RectTransform ghostRow;
+        Text ghostLabel, ghostDiff, ghostScore, countdownNumber, countdownCaption;
+        Image ghostChip;
+        GameObject countdownRoot;
+        int lastGhostScore = int.MinValue, lastGhostDiff = int.MinValue;
+
+        /// <summary>점수 차(플레이어 − 고스트, 표시 점수). 0이면 "동점".</summary>
+        public void SetGhost(string name, int ghostScoreValue, int diff)
+        {
+            ghostRow.gameObject.SetActive(true);
+            if (ghostScoreValue == lastGhostScore && diff == lastGhostDiff) return;
+            lastGhostScore = ghostScoreValue; lastGhostDiff = diff;
+            ghostLabel.text = $"VS {name}";
+            ghostDiff.text = Versus.DiffText(diff);
+            ghostChip.color = diff > 0 ? UiKit.Accent : diff < 0 ? UiKit.LateChip : UiKit.Raised;
+            ghostDiff.color = diff == 0 ? UiKit.Text : UiKit.Ink;
+            ghostScore.text = $"고스트 {ghostScoreValue:N0}";
+        }
+
+        public void HideGhost() { ghostRow.gameObject.SetActive(false); lastGhostScore = lastGhostDiff = int.MinValue; }
+        public bool GhostVisible => ghostRow.gameObject.activeInHierarchy;
+        public string GhostDiffText => ghostDiff.text;
+        public RectTransform GhostRowRect => ghostRow;
+
+        void BuildCountdown()
+        {
+            // 패널 없이 글자만(입력을 받지 않음). 플레이필드 위쪽 가운데.
+            var root = UiKit.Rect(transform, "Countdown").Place(new Vector2(0.5f, 0.5f), new Vector2(0, 60), new Vector2(300, 170));
+            root.pivot = new Vector2(0.5f, 0.5f);
+            countdownRoot = root.gameObject;
+            countdownCaption = UiKit.Label(root, "Caption", "", UiKit.Heading, UiKit.Muted, TextAnchor.UpperCenter, bold: true);
+            countdownCaption.rectTransform.Place(new Vector2(0.5f, 1), Vector2.zero, new Vector2(300, 24)).pivot = new Vector2(0.5f, 1);
+            countdownNumber = UiKit.Label(root, "Number", "", 96, UiKit.Text, TextAnchor.UpperCenter, bold: true);
+            countdownNumber.rectTransform.Place(new Vector2(0.5f, 1), new Vector2(0, -28), new Vector2(300, 120)).pivot = new Vector2(0.5f, 1);
+            countdownRoot.SetActive(false);
+        }
+
+        public void ShowCountdown(string opponent, int number)
+        {
+            countdownCaption.text = $"VS {opponent} · 고스트";
+            countdownNumber.text = number.ToString();
+            countdownRoot.SetActive(true);
+        }
+
+        public void HideCountdown() { if (countdownRoot != null) countdownRoot.SetActive(false); }
+        public bool CountdownOpen => countdownRoot.activeSelf;
+        public string CountdownText => countdownNumber.text;
 
         void BuildProgress()
         {
@@ -230,7 +293,7 @@ namespace Rhythm.UI
         // ---------- 진입 ----------
 
         public bool ModeMenuOpen => Entry.IsOpen;
-        public void ShowEntry(EntryScreen.Info info) { Result.Hide(); SetPlayHudVisible(false); Entry.Show(info); }
+        public void ShowEntry(EntryScreen.Info info) { Result.Hide(); HideCountdown(); SetPlayHudVisible(false); Entry.Show(info); }
         public void HideModeMenu() => Entry.Hide();
 
         // ---------- 갱신 ----------
@@ -339,6 +402,7 @@ namespace Rhythm.UI
         {
             foreach (var l in labels) { l.root.gameObject.SetActive(false); labelPool.Push(l); }
             labels.Clear();
+            HideCountdown();
             SetPlayHudVisible(false);
             Result.Show(info);
         }

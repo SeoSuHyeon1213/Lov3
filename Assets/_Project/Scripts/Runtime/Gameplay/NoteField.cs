@@ -12,6 +12,8 @@ namespace Rhythm.Gameplay
     /// </summary>
     public sealed class NoteField : MonoBehaviour
     {
+        /// <summary>기본 노트 정렬 순서(무대 공연자·판정선보다 앞, StageLayers 참고).</summary>
+        public const int NoteOrder = 10;
         static readonly Color NoteColor = SpriteFactory.Hex("#f4f1ff");
         static readonly Color ChordColor = SpriteFactory.Hex("#b9a8ff");
         static readonly Color MissColor = SpriteFactory.Hex("#6f6888");
@@ -107,7 +109,7 @@ namespace Rhythm.Gameplay
                 go.transform.SetParent(transform, false);
                 sr = go.AddComponent<SpriteRenderer>();
                 sr.sprite = SpriteFactory.Pill;
-                sr.sortingOrder = 10;
+                sr.sortingOrder = NoteOrder;
                 var native = sr.sprite.bounds.size;
                 go.transform.localScale = new Vector3(PlayfieldLayout.NoteSize.x / native.x, PlayfieldLayout.NoteSize.y / native.y, 1);
             }

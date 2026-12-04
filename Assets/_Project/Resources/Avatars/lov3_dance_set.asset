@@ -1,0 +1,24 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 36a1ce384fe23614486285f47e1b4df6, type: 3}
+  m_Name: lov3_dance_set
+  m_EditorClassIdentifier: Rhythm.Runtime::Rhythm.Gameplay.NovaDanceSet
+  intro:
+    clip: {fileID: -203655887218126122, guid: 44398208a7dad6e4d9805aa7121a4545, type: 3}
+    phase: 0.2025
+    beats: 30
+    source: Ch42_nonPBR@Hip Hop Dancing (2).fbx
+  chorus:
+    clip: {fileID: -203655887218126122, guid: 72d035e4c33daa642bce3196a79e9878, type: 3}
+    phase: 0.2825
+    beats: 8
+    source: Ch42_nonPBR@Hip Hop Dancing (1).fbx
