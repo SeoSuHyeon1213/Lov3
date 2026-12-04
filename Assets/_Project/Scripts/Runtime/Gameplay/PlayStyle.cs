@@ -21,6 +21,8 @@ namespace Rhythm.Gameplay
         }
 
         public static string NameOf(PlayStyle s) => s == PlayStyle.Circle ? "서클 (osu 스타일)" : "기본";
+        /// <summary>화면 글자용 짧은 이름.</summary>
+        public static string ShortName(PlayStyle s) => s == PlayStyle.Circle ? "서클" : "기본";
 
         /// <summary>최고 기록은 모드별로 따로 둔다. 기본 모드는 예전 키를 그대로 쓴다.</summary>
         public static string RecordSuffix(PlayStyle s) => s == PlayStyle.Circle ? "__circle" : "";

@@ -7,6 +7,10 @@ namespace Rhythm.Gameplay
     /// 정적인 무대: 플레이필드 배경, 가이드선, 판정선, 그리고 플레이필드 양옆의 관객.
     /// 관객 수는 양옆에 남는 폭에 맞춰 다시 배치된다(전체 화면에서는 많고, 16:9에서는 적다).
     /// 관객은 박자에 맞춰 살짝 들썩이고, Excitement(0~1)가 높을수록 크게 움직인다.
+    ///
+    /// 후렴 연출(Chorus=1)은 플레이필드 "바깥"에만 둔다: 양옆 조명 빔이 박자에 맞춰 켜지고, 관객 바닥이 밝아지고,
+    /// 플레이필드 테두리가 강조색으로 물든다. 플레이필드 안쪽(배경·가이드·판정선)은 어둡게 그대로 → 노트 대비 유지.
+    /// 후렴 중 히트는 Flash()로 빔을 한 번 더 세게 띄운다. 모두 지금 있는 단색 스프라이트로 만든다(GPT 이미지 자리는 문서 참고).
     /// </summary>
     public sealed class StageView : MonoBehaviour
     {
@@ -18,8 +22,32 @@ namespace Rhythm.Gameplay
         static readonly Color LineColor = SpriteFactory.Hex("#f4f1ff");
         static readonly Color CrowdColor = SpriteFactory.Hex("#3a3156");
         static readonly Color CrowdFloor = SpriteFactory.Hex("#2a2340");
+        static readonly Color BeamA = SpriteFactory.Hex("#3fd0c9");   // 강조색(청록)
+        static readonly Color BeamB = SpriteFactory.Hex("#b18cff");   // 보조(보라)
 
         public float Excitement { get; set; }
+        /// <summary>후렴이면 1. 실제 연출은 부드럽게 따라간다.</summary>
+        public float Chorus { get; set; }
+        /// <summary>현재 후렴 연출 세기(0~1, 검수용).</summary>
+        public float ChorusLevel => chorusLevel;
+        float chorusLevel, flash;
+        SpriteRenderer edgeL, edgeR;
+        readonly List<(SpriteRenderer sr, Color c, float phase)> beams = new List<(SpriteRenderer, Color, float)>();
+        readonly List<SpriteRenderer> floorGlow = new List<SpriteRenderer>();
+        /// <summary>후렴 연출 오브젝트(검수용: 모두 플레이필드 바깥에 있어야 한다).</summary>
+        public IEnumerable<SpriteRenderer> StageLights { get { foreach (var b in beams) yield return b.sr; foreach (var f in floorGlow) yield return f; } }
+
+        /// <summary>후렴 연출을 즉시 끈다(메뉴·결과·보정 화면 뒤에서 조명이 남지 않게).</summary>
+        public void ResetLights()
+        {
+            Chorus = 0; chorusLevel = 0; flash = 0; Excitement = 0;
+            if (edgeL) { edgeL.color = Edge; edgeR.color = Edge; }
+            foreach (var b in beams) b.sr.color = Color.clear;
+            foreach (var f in floorGlow) f.color = Color.clear;
+        }
+
+        /// <summary>후렴 중 히트 순간의 번쩍임(0~1).</summary>
+        public void Flash(float amount) => flash = Mathf.Max(flash, Mathf.Clamp01(amount));
 
         Camera cam;
         readonly List<SpriteRenderer> laneOnly = new List<SpriteRenderer>();
@@ -38,8 +66,8 @@ namespace Rhythm.Gameplay
 
             Quad("Field", SpriteFactory.White, FieldTop, new Vector2(0, 0), new Vector2(w, h), 0);
             Quad("FieldShade", SpriteFactory.FadeUp, FieldBottom, new Vector2(0, 0), new Vector2(w, h), 1);
-            Quad("EdgeL", SpriteFactory.White, Edge, new Vector2(-w / 2, 0), new Vector2(0.03f, h), 2);
-            Quad("EdgeR", SpriteFactory.White, Edge, new Vector2(w / 2, 0), new Vector2(0.03f, h), 2);
+            edgeL = Quad("EdgeL", SpriteFactory.White, Edge, new Vector2(-w / 2, 0), new Vector2(0.03f, h), 2);
+            edgeR = Quad("EdgeR", SpriteFactory.White, Edge, new Vector2(w / 2, 0), new Vector2(0.03f, h), 2);
 
             // 위치 가이드(-0.5, 0, 0.5): 판정선 위쪽만
             float guideH = PlayfieldLayout.OrthoSize - line;
@@ -72,7 +100,23 @@ namespace Rhythm.Gameplay
         public void Tick(double beatPhase)
         {
             float bounce = Mathf.Pow(1f - (float)beatPhase, 3f);
-            float energy = Mathf.Lerp(0.25f, 1f, Excitement);
+            chorusLevel = Mathf.MoveTowards(chorusLevel, Mathf.Clamp01(Chorus), Time.unscaledDeltaTime / 0.35f);
+            flash = Mathf.MoveTowards(flash, 0, Time.unscaledDeltaTime / 0.18f);
+            float energy = Mathf.Lerp(0.25f, 1f, Mathf.Max(Excitement, chorusLevel * 0.85f));
+
+            // 테두리: 평소 어두운 선 → 후렴에서 강조색, 박마다 살짝 밝아짐
+            var edge = Color.Lerp(Edge, BeamA, chorusLevel * (0.55f + 0.45f * bounce));
+            if (edgeL) { edgeL.color = edge; edgeR.color = edge; }
+            // 양옆 조명: 후렴에서만 켜진다. 두 빔이 반 박 엇갈려 깜박인다.
+            foreach (var b in beams)
+            {
+                float p = Mathf.Repeat((float)beatPhase + b.phase, 1f);
+                float pulse = Mathf.Pow(1f - p, 2f);
+                var c = b.c; c.a = chorusLevel * (0.07f + 0.15f * pulse) + flash * 0.14f * chorusLevel;
+                b.sr.color = c;
+            }
+            foreach (var f in floorGlow) { var c = BeamA; c.a = chorusLevel * (0.06f + 0.10f * bounce); f.color = c; }
+
             foreach (var c in crowd)
             {
                 float p = Mathf.Repeat((float)beatPhase + c.phase, 1f);
@@ -88,6 +132,8 @@ namespace Rhythm.Gameplay
             builtForHalfWidth = visibleHalf;
             for (int i = crowdRoot.childCount - 1; i >= 0; i--) Destroy(crowdRoot.GetChild(i).gameObject);
             crowd.Clear();
+            beams.Clear();
+            floorGlow.Clear();
 
             float side = visibleHalf - PlayfieldLayout.HalfWidth;
             if (side < 0.6f) return; // 양옆 공간이 거의 없으면 관객을 두지 않는다
@@ -100,6 +146,21 @@ namespace Rhythm.Gameplay
                 float centerX = dir * (inner + outer) / 2f;
                 var floor = Quad("CrowdFloor", SpriteFactory.FadeUp, CrowdFloor, new Vector2(centerX, bottom + 2.35f), new Vector2(side, 4.7f), -1);
                 floor.transform.SetParent(crowdRoot, true);
+
+                // 후렴 조명: 바닥 번짐 + 위에서 내려오는 빔 2개(옆 공간 안에서만, 기울기는 바깥쪽)
+                var glow = Quad("ChorusFloorGlow", SpriteFactory.FadeUp, Color.clear, new Vector2(centerX, bottom + 1.6f), new Vector2(outer - inner + 0.4f, 3.2f), -1); // 플레이필드 테두리에서 0.15 떨어지게
+                glow.transform.SetParent(crowdRoot, true);
+                floorGlow.Add(glow);
+                float beamW = Mathf.Min(0.9f, (outer - inner) * 0.45f);
+                for (int k = 0; k < 2; k++)
+                {
+                    float bx = dir * Mathf.Lerp(inner + beamW, outer - beamW * 0.5f, k == 0 ? 0.2f : 0.8f);
+                    var beam = Quad("ChorusBeam", SpriteFactory.FadeUp, Color.clear, new Vector2(bx, 0.6f), new Vector2(beamW, PlayfieldLayout.ViewHeight + 1f), -2);
+                    beam.flipY = true; // 위가 밝고 아래로 흐려진다
+                    beam.transform.localRotation = Quaternion.Euler(0, 0, -dir * (k == 0 ? 6f : 12f)); // 위쪽이 바깥으로
+                    beam.transform.SetParent(crowdRoot, true);
+                    beams.Add((beam, k == 0 ? BeamA : BeamB, k * 0.5f));
+                }
 
                 int count = Mathf.Max(1, Mathf.FloorToInt((outer - inner) / 0.95f));
                 for (int i = 0; i < count; i++)

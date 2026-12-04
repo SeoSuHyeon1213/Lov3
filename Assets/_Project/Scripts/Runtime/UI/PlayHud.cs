@@ -10,10 +10,12 @@ using UnityEngine.UI;
 namespace Rhythm.UI
 {
     /// <summary>
-    /// 플레이 화면 HUD (와이어프레임 기준):
-    /// 좌상단 점수 + 최고 기록 대비 페이스, 상단 진행 막대(후렴 구간 표시), 우상단 일시정지,
-    /// 좌하단 곡 정보, 플레이필드 중앙 상단의 옅은 콤보, 친 위치 바로 위의 판정 글자(빠름/늦음 + ms).
-    /// 일시정지·종료 오버레이도 여기서 관리한다.
+    /// 플레이 화면 HUD와 화면 전환(진입 · 일시정지 · 결과 · 설정). 모든 부품은 UiKit 토큰을 쓴다.
+    ///
+    /// 플레이 중(입력 영역 위에는 패널 없음): 좌상단 점수 + 최고 기록 대비 페이스, 상단 진행 막대(후렴 구간),
+    /// 진행 막대 아래 콤보, 우상단 일시정지, 좌하단 곡 정보, 친 자리 근처 판정 글자(빠름/늦음 = 색 + 문구 + ms).
+    /// 화면: EntryScreen(대표곡 카드) → 플레이 → ResultScreen. 설정은 SettingsPanel.
+    /// 각 화면의 내용은 Safe Area(노치) 안에 둔다. 배경 막은 화면 전체.
     /// </summary>
     public sealed class PlayHud : MonoBehaviour
     {
@@ -22,28 +24,39 @@ namespace Rhythm.UI
         const float LabelLife = 0.45f;
 
         public event Action PauseRequested, ResumeRequested, RestartRequested, NextSongRequested, ScreenModeToggled, ModeMenuRequested;
-        /// <summary>모드 선택 화면에서 모드를 골랐을 때.</summary>
+        /// <summary>진입 화면에서 모드 칸을 눌렀을 때(시작하지 않음).</summary>
         public event Action<PlayStyle> StyleChosen;
+        /// <summary>진입 화면에서 난이도 버튼(= 시작)을 눌렀을 때.</summary>
+        public event Action<string> DifficultyChosen;
+        /// <summary>진입 화면에서 설정(싱크 보정·효과음)을 열 때.</summary>
+        public event Action SettingsRequested;
+
+        public SettingsPanel Settings { get; private set; }
+        public EntryScreen Entry { get; private set; }
+        public ResultScreen Result { get; private set; }
 
         Camera cam;
         Canvas canvas;
         RectTransform canvasRect, safe;
         Rect lastSafe, lastPixelRect;
+        readonly List<RectTransform> safeContents = new List<RectTransform>();
+        readonly List<GameObject> playHud = new List<GameObject>(); // 진입·결과 화면에서는 숨기는 플레이 HUD
 
-        Text score, paceLabel, paceValue, combo, songTitle, songSub;
+        Text score, paceLabel, paceValue, combo, comboCaption, songTitle, songSub;
         Image paceChip, progressFill;
-        RectTransform progressBar;
-        GameObject pauseOverlay, endOverlay, modeOverlay;
-        Image[] modeCards;
-        Text endCaption;
-        Text screenModeLabel, endScore, endBest, endCounts;
-        Image endBestChip;
+        RectTransform progressBar, comboRoot;
+        GameObject pauseOverlay;
+        Text screenModeLabel;
 
         struct JudgeLabel { public RectTransform root; public Text grade, delta; public float t0; public Vector2 basePos; }
         readonly List<JudgeLabel> labels = new List<JudgeLabel>();
         readonly Stack<JudgeLabel> labelPool = new Stack<JudgeLabel>();
 
         public RectTransform PauseButton { get; private set; }
+        /// <summary>판정 글자(검수용): 현재 떠 있는 글자의 화면 사각형.</summary>
+        public IEnumerable<RectTransform> LiveJudgementLabels { get { foreach (var l in labels) yield return l.root; } }
+        public RectTransform ComboRect => comboRoot;
+        public Text ComboText => combo;
 
         public void Build(Camera camera)
         {
@@ -71,9 +84,34 @@ namespace Rhythm.UI
             BuildSongInfo();
             BuildCombo();
             BuildPauseOverlay();
-            BuildEndOverlay();
-            BuildModeOverlay();
+
+            Result = UiKit.Rect(transform, "Result").Stretch().gameObject.AddComponent<ResultScreen>();
+            Result.Build(Result.transform);
+            safeContents.Add(Result.Content);
+            Result.RetryRequested += () => RestartRequested?.Invoke();
+            Result.MenuRequested += () => ModeMenuRequested?.Invoke();
+            Result.RandomRequested += () => NextSongRequested?.Invoke();
+
+            Entry = UiKit.Rect(transform, "Entry").Stretch().gameObject.AddComponent<EntryScreen>();
+            Entry.Build(Entry.transform);
+            safeContents.Add(Entry.Content);
+            Entry.StyleSelected += s => StyleChosen?.Invoke(s);
+            Entry.DifficultyChosen += d => DifficultyChosen?.Invoke(d);
+            Entry.RandomRequested += () => NextSongRequested?.Invoke();
+            Entry.SettingsRequested += () => SettingsRequested?.Invoke();
+
+            Settings = UiKit.Rect(transform, "Settings").Stretch().gameObject.AddComponent<SettingsPanel>();
+            Settings.Build(Settings.transform, cam);
+
+            playHud.Add(score.transform.parent.gameObject);
+            playHud.Add(progressBar.gameObject);
+            playHud.Add(PauseButton.gameObject);
+            playHud.Add(songTitle.transform.parent.gameObject);
+            playHud.Add(comboRoot.gameObject);
         }
+
+        /// <summary>플레이 HUD(점수·진행·일시정지·곡 정보·콤보)를 보이거나 숨긴다. 메뉴 화면 뒤로 비치지 않게.</summary>
+        public void SetPlayHudVisible(bool on) { foreach (var g in playHud) g.SetActive(on); }
 
         // ---------- 구성 ----------
 
@@ -83,18 +121,18 @@ namespace Rhythm.UI
             score = UiKit.Label(root, "Value", "0", 30, UiKit.Text, TextAnchor.UpperLeft, bold: true);
             score.rectTransform.Place(new Vector2(0, 1), Vector2.zero, new Vector2(320, 36));
 
-            paceLabel = UiKit.Label(root, "PaceLabel", "최고 기록 대비", 12, UiKit.Muted, TextAnchor.MiddleLeft);
+            paceLabel = UiKit.Label(root, "PaceLabel", "최고 기록 대비", UiKit.Caption, UiKit.Muted, TextAnchor.MiddleLeft);
             paceLabel.rectTransform.Place(new Vector2(0, 1), new Vector2(0, -40), new Vector2(90, 22));
             paceChip = UiKit.Image(root, "PaceChip", UiKit.Accent, rounded: true);
             paceChip.rectTransform.Place(new Vector2(0, 1), new Vector2(92, -40), new Vector2(76, 22));
-            paceValue = UiKit.Label(paceChip.transform, "Value", "+0", 14, UiKit.Ink, TextAnchor.MiddleCenter, bold: true);
+            paceValue = UiKit.Label(paceChip.transform, "Value", "+0", UiKit.Body, UiKit.Ink, TextAnchor.MiddleCenter, bold: true);
             paceValue.rectTransform.Stretch();
         }
 
         void BuildProgress()
         {
             // 플레이필드 상단, 플레이필드 폭에 맞춘다(화면 중앙 기준이므로 두 화면 비율 모두 같은 자리)
-            progressBar = UiKit.Image(transform, "Progress", UiKit.PanelLine).rectTransform
+            progressBar = UiKit.Image(transform, "Progress", UiKit.Line).rectTransform
                 .Place(new Vector2(0.5f, 1), new Vector2(0, -14), new Vector2(FieldWidthPx - 48, 4));
             progressBar.pivot = new Vector2(0.5f, 1);
             progressFill = UiKit.Image(progressBar, "Fill", SpriteFactory.Hex("#8d86a8"));
@@ -128,7 +166,7 @@ namespace Rhythm.UI
 
         void BuildPauseButton()
         {
-            var btn = UiKit.Button(safe, "Pause", null, UiKit.Panel, UiKit.Text, new Vector2(48, 48), 0, () => PauseRequested?.Invoke());
+            var btn = UiKit.Button(safe, "Pause", null, UiKit.ButtonKind.Secondary, new Vector2(48, 48), () => PauseRequested?.Invoke());
             PauseButton = (RectTransform)btn.transform;
             PauseButton.Place(new Vector2(1, 1), new Vector2(-20, -16), new Vector2(48, 48));
             UiKit.Image(PauseButton, "BarL", UiKit.Text).rectTransform.Place(new Vector2(0.5f, 0.5f), new Vector2(-4, 0), new Vector2(4, 16)).pivot = new Vector2(1, 0.5f);
@@ -138,160 +176,49 @@ namespace Rhythm.UI
         void BuildSongInfo()
         {
             var root = UiKit.Rect(safe, "SongInfo").Place(new Vector2(0, 0), new Vector2(24, 18), new Vector2(240, 40));
-            songTitle = UiKit.Label(root, "Title", "", 14, UiKit.Text, TextAnchor.UpperLeft, bold: true);
+            songTitle = UiKit.Label(root, "Title", "", UiKit.Body, UiKit.Text, TextAnchor.UpperLeft, bold: true);
             songTitle.rectTransform.Place(new Vector2(0, 1), Vector2.zero, new Vector2(240, 20));
-            songSub = UiKit.Label(root, "Sub", "", 12, UiKit.Muted, TextAnchor.UpperLeft);
+            songSub = UiKit.Label(root, "Sub", "", UiKit.Caption, UiKit.Muted, TextAnchor.UpperLeft);
             songSub.rectTransform.Place(new Vector2(0, 1), new Vector2(0, -22), new Vector2(240, 18));
         }
 
         void BuildCombo()
         {
-            combo = UiKit.Label(transform, "Combo", "", 64, new Color(1, 1, 1, 0.10f), TextAnchor.MiddleCenter, bold: true);
-            combo.rectTransform.Place(new Vector2(0.5f, 1), new Vector2(0, -120), new Vector2(300, 80));
-            combo.rectTransform.pivot = new Vector2(0.5f, 0.5f);
+            // 진행 막대(위 14px, 후렴 이름 ~38px) 바로 아래. 노트가 막 나타나는 자리라 반투명·작게.
+            comboRoot = UiKit.Rect(transform, "Combo").Place(new Vector2(0.5f, 1), new Vector2(0, -42), new Vector2(200, 44));
+            comboRoot.pivot = new Vector2(0.5f, 1);
+            combo = UiKit.Label(comboRoot, "Value", "", 30, new Color(1, 1, 1, 0.55f), TextAnchor.UpperCenter, bold: true);
+            combo.rectTransform.Place(new Vector2(0.5f, 1), Vector2.zero, new Vector2(200, 32)).pivot = new Vector2(0.5f, 1);
+            comboCaption = UiKit.Label(comboRoot, "Caption", "COMBO", 10, new Color(1, 1, 1, 0.35f), TextAnchor.UpperCenter, bold: true);
+            comboCaption.rectTransform.Place(new Vector2(0.5f, 1), new Vector2(0, -31), new Vector2(200, 12)).pivot = new Vector2(0.5f, 1);
         }
 
         void BuildPauseOverlay()
         {
-            pauseOverlay = UiKit.Image(transform, "PauseOverlay", new Color(0.04f, 0.03f, 0.07f, 0.82f)).gameObject;
+            pauseOverlay = UiKit.Image(transform, "PauseOverlay", UiKit.Scrim).gameObject;
             var img = pauseOverlay.GetComponent<Image>();
             img.raycastTarget = true; // 뒤의 버튼이 눌리지 않게 막는다
             img.rectTransform.Stretch();
 
-            UiKit.Label(pauseOverlay.transform, "Title", "일시정지", 28, UiKit.Text, TextAnchor.MiddleCenter, bold: true)
-                .rectTransform.Place(new Vector2(0.5f, 0.5f), new Vector2(0, 120), new Vector2(300, 40)).pivot = new Vector2(0.5f, 0.5f);
+            var card = UiKit.PanelBox(pauseOverlay.transform, "Card").rectTransform
+                .Place(new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(340, 332)); // 제목 78 + 버튼 230 + 아래 여백 24
+            card.pivot = new Vector2(0.5f, 0.5f);
+            UiKit.Label(card, "Title", "일시정지", UiKit.Title, UiKit.Text, TextAnchor.UpperCenter, bold: true)
+                .rectTransform.Place(new Vector2(0.5f, 1), new Vector2(0, -24), new Vector2(300, 34)).pivot = new Vector2(0.5f, 1);
 
-            var col = UiKit.Rect(pauseOverlay.transform, "Buttons").Place(new Vector2(0.5f, 0.5f), new Vector2(0, -30), new Vector2(280, 260));
-            col.pivot = new Vector2(0.5f, 0.5f);
+            var col = UiKit.Rect(card, "Buttons").Place(new Vector2(0.5f, 1), new Vector2(0, -78), new Vector2(284, 280));
+            col.pivot = new Vector2(0.5f, 1);
             var layout = col.gameObject.AddComponent<VerticalLayoutGroup>();
-            layout.spacing = 12; layout.childControlHeight = false; layout.childControlWidth = true; layout.childForceExpandHeight = false;
+            layout.spacing = 10; layout.childControlHeight = false; layout.childControlWidth = true; layout.childForceExpandHeight = false;
 
-            UiKit.Button(col, "Resume", "계속하기 (1초 되감기)", UiKit.Accent, UiKit.Ink, new Vector2(280, 56), 17, () => ResumeRequested?.Invoke());
-            UiKit.Button(col, "Restart", "처음부터", UiKit.Panel, UiKit.Text, new Vector2(280, 48), 15, () => RestartRequested?.Invoke());
-            var mode = UiKit.Button(col, "ScreenMode", "", UiKit.Panel, UiKit.Text, new Vector2(280, 48), 15, () => ScreenModeToggled?.Invoke());
+            UiKit.Button(col, "Resume", "계속하기 (1초 되감기)", UiKit.ButtonKind.Primary, new Vector2(284, UiKit.PrimaryH), () => ResumeRequested?.Invoke());
+            UiKit.Button(col, "Restart", "처음부터", UiKit.ButtonKind.Secondary, new Vector2(284, UiKit.SecondaryH), () => RestartRequested?.Invoke());
+            var mode = UiKit.Button(col, "ScreenMode", "", UiKit.ButtonKind.Secondary, new Vector2(284, UiKit.SecondaryH), () => ScreenModeToggled?.Invoke());
             screenModeLabel = UiKit.Label(mode.transform, "Label", "", 15, UiKit.Text, TextAnchor.MiddleCenter, bold: true);
             screenModeLabel.rectTransform.Stretch();
-            UiKit.Button(col, "Mode", "모드 선택", UiKit.Panel, UiKit.Text, new Vector2(280, 48), 15, () => ModeMenuRequested?.Invoke());
+            UiKit.Button(col, "Menu", "곡 선택", UiKit.ButtonKind.Secondary, new Vector2(284, UiKit.SecondaryH), () => ModeMenuRequested?.Invoke());
             pauseOverlay.SetActive(false);
         }
-
-        void BuildEndOverlay()
-        {
-            endOverlay = UiKit.Image(transform, "EndOverlay", new Color(0.04f, 0.03f, 0.07f, 0.86f)).gameObject;
-            var img = endOverlay.GetComponent<Image>();
-            img.raycastTarget = true;
-            img.rectTransform.Stretch();
-
-            var card = UiKit.Image(endOverlay.transform, "Card", SpriteFactory.Hex("#1e1b2a"), rounded: true).rectTransform
-                .Place(new Vector2(0.5f, 0.5f), new Vector2(0, 20), new Vector2(420, 250));
-            card.pivot = new Vector2(0.5f, 0.5f);
-
-            endCaption = UiKit.Label(card, "Caption", "후렴 클리어", 15, UiKit.Muted, TextAnchor.UpperCenter);
-            endCaption.rectTransform.Place(new Vector2(0.5f, 1), new Vector2(0, -24), new Vector2(380, 22)).pivot = new Vector2(0.5f, 1);
-            endScore = UiKit.Label(card, "Score", "0", 46, UiKit.Text, TextAnchor.UpperCenter, bold: true);
-            endScore.rectTransform.Place(new Vector2(0.5f, 1), new Vector2(0, -54), new Vector2(380, 56)).pivot = new Vector2(0.5f, 1);
-
-            endBestChip = UiKit.Image(card, "BestChip", UiKit.Accent, rounded: true);
-            endBestChip.rectTransform.Place(new Vector2(0.5f, 1), new Vector2(0, -120), new Vector2(240, 28)).pivot = new Vector2(0.5f, 1);
-            endBest = UiKit.Label(endBestChip.transform, "Text", "", 14, UiKit.Ink, TextAnchor.MiddleCenter, bold: true);
-            endBest.rectTransform.Stretch();
-
-            endCounts = UiKit.Label(card, "Counts", "", 14, UiKit.Muted, TextAnchor.UpperCenter);
-            endCounts.rectTransform.Place(new Vector2(0.5f, 1), new Vector2(0, -164), new Vector2(380, 44)).pivot = new Vector2(0.5f, 1);
-
-            var retry = UiKit.Button(endOverlay.transform, "Retry", "다시 도전", UiKit.Accent, UiKit.Ink, new Vector2(200, 56), 18, () => RestartRequested?.Invoke());
-            ((RectTransform)retry.transform).Place(new Vector2(1, 0), new Vector2(-32, 24), new Vector2(200, 56));
-            var next = UiKit.Button(endOverlay.transform, "NextSong", "다른 곡", UiKit.Panel, UiKit.Text, new Vector2(160, 56), 17, () => NextSongRequested?.Invoke());
-            ((RectTransform)next.transform).Place(new Vector2(1, 0), new Vector2(-248, 24), new Vector2(160, 56));
-            var mode = UiKit.Button(endOverlay.transform, "Mode", "모드 선택", UiKit.Panel, UiKit.Text, new Vector2(140, 56), 16, () => ModeMenuRequested?.Invoke());
-            ((RectTransform)mode.transform).Place(new Vector2(1, 0), new Vector2(-424, 24), new Vector2(140, 56));
-            UiKit.Label(card, "Note", "자세한 결과 화면은 다음 단계에서 연결", 12, UiKit.PanelLine, TextAnchor.LowerCenter)
-                .rectTransform.Place(new Vector2(0.5f, 0), new Vector2(0, 16), new Vector2(380, 18)).pivot = new Vector2(0.5f, 0);
-            endOverlay.SetActive(false);
-        }
-
-        /// <summary>모드 선택: 두 장의 카드. 마지막으로 고른 모드가 강조된다. 키보드 1 / 2로도 고른다.</summary>
-        void BuildModeOverlay()
-        {
-            modeOverlay = UiKit.Image(transform, "ModeOverlay", new Color(0.04f, 0.03f, 0.07f, 0.92f)).gameObject;
-            var img = modeOverlay.GetComponent<Image>();
-            img.raycastTarget = true;
-            img.rectTransform.Stretch();
-
-            UiKit.Label(modeOverlay.transform, "Title", "모드 선택", 28, UiKit.Text, TextAnchor.MiddleCenter, bold: true)
-                .rectTransform.Place(new Vector2(0.5f, 0.5f), new Vector2(0, 170), new Vector2(400, 40)).pivot = new Vector2(0.5f, 0.5f);
-
-            modeCards = new Image[2];
-            modeCards[0] = ModeCard(PlayStyle.Lane, new Vector2(-170, -10), "1",
-                "기본", "위에서 내려오는 노트를\n아래 판정선에서 터치", true);
-            modeCards[1] = ModeCard(PlayStyle.Circle, new Vector2(170, -10), "2",
-                "서클 (osu 스타일)", "화면에 나타나는 원을\n고리가 줄어들어 겹칠 때 터치", false);
-            modeOverlay.SetActive(false);
-        }
-
-        Image ModeCard(PlayStyle style, Vector2 pos, string key, string title, string desc, bool lane)
-        {
-            var btn = UiKit.Button(modeOverlay.transform, "Card_" + style, null, UiKit.Panel, UiKit.Text, new Vector2(300, 260), 0, () => StyleChosen?.Invoke(style));
-            var rt = ((RectTransform)btn.transform).Place(new Vector2(0.5f, 0.5f), pos, new Vector2(300, 260));
-            rt.pivot = new Vector2(0.5f, 0.5f);
-
-            // 미리보기 그림: 기본은 판정선과 노트, 서클은 원과 줄어드는 고리
-            var pic = UiKit.Rect(rt, "Picture").Place(new Vector2(0.5f, 1), new Vector2(0, -20), new Vector2(200, 110));
-            pic.pivot = new Vector2(0.5f, 1);
-            if (lane)
-            {
-                UiKit.Image(pic, "Line", UiKit.Text).rectTransform.Place(new Vector2(0.5f, 0), new Vector2(0, 14), new Vector2(200, 3)).pivot = new Vector2(0.5f, 0.5f);
-                UiKit.Image(pic, "N1", UiKit.Text, rounded: true).rectTransform.Place(new Vector2(0.5f, 0), new Vector2(-50, 40), new Vector2(44, 12)).pivot = new Vector2(0.5f, 0.5f);
-                UiKit.Image(pic, "N2", UiKit.Text, rounded: true).rectTransform.Place(new Vector2(0.5f, 0), new Vector2(30, 75), new Vector2(44, 12)).pivot = new Vector2(0.5f, 0.5f);
-                UiKit.Image(pic, "N3", UiKit.Muted, rounded: true).rectTransform.Place(new Vector2(0.5f, 0), new Vector2(-10, 104), new Vector2(44, 12)).pivot = new Vector2(0.5f, 0.5f);
-            }
-            else
-            {
-                PreviewCircle(pic, new Vector2(-45, -62), 46, 84);
-                PreviewCircle(pic, new Vector2(50, -40), 46, 0);
-            }
-
-            UiKit.Label(rt, "Key", key, 13, UiKit.Muted, TextAnchor.UpperLeft, bold: true)
-                .rectTransform.Place(new Vector2(0, 1), new Vector2(16, -12), new Vector2(30, 18));
-            UiKit.Label(rt, "Title", title, 22, UiKit.Text, TextAnchor.UpperCenter, bold: true)
-                .rectTransform.Place(new Vector2(0.5f, 1), new Vector2(0, -146), new Vector2(280, 28)).pivot = new Vector2(0.5f, 1);
-            UiKit.Label(rt, "Desc", desc, 13, UiKit.Muted, TextAnchor.UpperCenter)
-                .rectTransform.Place(new Vector2(0.5f, 1), new Vector2(0, -184), new Vector2(280, 44)).pivot = new Vector2(0.5f, 1);
-            return btn.GetComponent<Image>();
-        }
-
-        static void PreviewCircle(RectTransform parent, Vector2 pos, float d, float approach)
-        {
-            var body = UiKit.Image(parent, "Circle", SpriteFactory.Hex("#2b2540"));
-            body.sprite = SpriteFactory.Circle;
-            body.rectTransform.Place(new Vector2(0.5f, 1), pos, new Vector2(d, d)).pivot = new Vector2(0.5f, 0.5f);
-            var rim = UiKit.Image(parent, "Rim", UiKit.Text);
-            rim.sprite = SpriteFactory.Ring;
-            rim.rectTransform.Place(new Vector2(0.5f, 1), pos, new Vector2(d, d)).pivot = new Vector2(0.5f, 0.5f);
-            if (approach > 0)
-            {
-                var ring = UiKit.Image(parent, "Approach", UiKit.Accent);
-                ring.sprite = SpriteFactory.Ring;
-                ring.rectTransform.Place(new Vector2(0.5f, 1), pos, new Vector2(approach, approach)).pivot = new Vector2(0.5f, 0.5f);
-            }
-        }
-
-        public bool ModeMenuOpen => modeOverlay.activeSelf;
-
-        public void ShowModeMenu(PlayStyle current)
-        {
-            for (int i = 0; i < modeCards.Length; i++)
-            {
-                bool on = (int)current == i;
-                modeCards[i].color = on ? SpriteFactory.Hex("#2f2846") : UiKit.Panel;
-                if (!modeCards[i].TryGetComponent<Outline>(out var outline)) outline = modeCards[i].gameObject.AddComponent<Outline>();
-                outline.effectColor = on ? UiKit.Accent : new Color(0, 0, 0, 0);
-                outline.effectDistance = new Vector2(2, -2);
-            }
-            modeOverlay.SetActive(true);
-        }
-
-        public void HideModeMenu() => modeOverlay.SetActive(false);
 
         static void EnsureEventSystem()
         {
@@ -299,6 +226,12 @@ namespace Rhythm.UI
             var es = new GameObject("EventSystem", typeof(EventSystem), typeof(InputSystemUIInputModule));
             DontDestroyOnLoad(es);
         }
+
+        // ---------- 진입 ----------
+
+        public bool ModeMenuOpen => Entry.IsOpen;
+        public void ShowEntry(EntryScreen.Info info) { Result.Hide(); SetPlayHudVisible(false); Entry.Show(info); }
+        public void HideModeMenu() => Entry.Hide();
 
         // ---------- 갱신 ----------
 
@@ -309,8 +242,10 @@ namespace Rhythm.UI
             foreach (var l in labels) { l.root.gameObject.SetActive(false); labelPool.Push(l); }
             labels.Clear();
             pauseOverlay.SetActive(false);
-            endOverlay.SetActive(false);
-            modeOverlay.SetActive(false);
+            Result.Hide();
+            Entry.Hide();
+            Settings.Hide();
+            SetPlayHudVisible(true);
             SetScore(0, 0, null, hasBest: false);
             SetProgress(0);
         }
@@ -319,6 +254,7 @@ namespace Rhythm.UI
         {
             score.text = displayScore.ToString("N0");
             combo.text = comboCount >= 2 ? comboCount.ToString() : "";
+            comboCaption.enabled = comboCount >= 2;
 
             if (!hasBest)
             {
@@ -342,11 +278,11 @@ namespace Rhythm.UI
             progressFill.rectTransform.anchorMax = new Vector2(Mathf.Clamp01(t), 1);
         }
 
-        /// <summary>판정 글자를 친 위치 바로 위에 띄운다. Perfect는 등급만, 나머지는 빠름/늦음 + ms.</summary>
+        /// <summary>판정 글자를 친 위치의 판정선 아래에 띄운다. Perfect는 등급만, 나머지는 빠름/늦음 + ms(0ms는 방향 없음).</summary>
         public void ShowJudgement(JudgeRecord r, float normX)
-            => ShowJudgementAt(r, new Vector2(PlayfieldLayout.NormToWorldX(normX), PlayfieldLayout.LineY + 0.62f)); // 판정선 바로 위: 다음 노트 경로를 덜 가리도록
+            => ShowJudgementAt(r, JudgeLabelPlacement.Lane(normX)); // 판정선 아래: 다음 노트가 내려오는 길을 가리지 않는다
 
-        /// <summary>world 위치에 판정 글자(서클 모드: 원 바로 아래).</summary>
+        /// <summary>world 위치에 판정 글자.</summary>
         public void ShowJudgementAt(JudgeRecord r, Vector2 world)
         {
             var l = labelPool.Count > 0 ? labelPool.Pop() : CreateLabel();
@@ -369,9 +305,9 @@ namespace Rhythm.UI
 
             if (r.IsHit && r.Grade != Grade.Perfect)
             {
-                int ms = Mathf.RoundToInt((float)(r.Delta * 1000));
-                l.delta.text = r.IsEarly ? $"빠름 {ms}ms" : $"늦음 +{ms}ms";
-                l.delta.color = r.IsEarly ? UiKit.EarlyText : UiKit.LateText;
+                l.delta.text = JudgeText.Delta(r.Delta);
+                int dir = JudgeText.Direction(r.Delta);
+                l.delta.color = dir < 0 ? UiKit.EarlyText : dir > 0 ? UiKit.LateText : UiKit.Muted;
             }
             else l.delta.text = "";
             labels.Add(l);
@@ -397,29 +333,14 @@ namespace Rhythm.UI
         }
 
         public void HidePause() => pauseOverlay.SetActive(false);
+        public bool PauseOpen => pauseOverlay.activeSelf;
 
-        public void ShowEnd(int displayScore, int? previousBest, bool isNewBest, ScoreKeeper s, string caption = "후렴 클리어")
+        public void ShowEnd(ResultScreen.Info info)
         {
             foreach (var l in labels) { l.root.gameObject.SetActive(false); labelPool.Push(l); }
             labels.Clear();
-            endCaption.text = caption;
-            endScore.text = displayScore.ToString("N0");
-            if (isNewBest)
-            {
-                endBestChip.color = UiKit.Accent;
-                endBest.color = UiKit.Ink;
-                endBest.text = previousBest.HasValue ? $"최고 기록 갱신  +{displayScore - previousBest.Value:N0}" : "첫 기록 저장";
-            }
-            else
-            {
-                endBestChip.color = UiKit.Panel;
-                endBest.color = UiKit.Muted;
-                endBest.text = $"최고 기록 {previousBest.GetValueOrDefault():N0}";
-            }
-            endCounts.text =
-                $"Perfect {s.CountOf(Grade.Perfect)}   Great {s.CountOf(Grade.Great)}   Good {s.CountOf(Grade.Good)}   Miss {s.CountOf(Grade.Miss)}\n" +
-                $"최대 콤보 {s.MaxCombo}";
-            endOverlay.SetActive(true);
+            SetPlayHudVisible(false);
+            Result.Show(info);
         }
 
         void Update()
@@ -430,7 +351,7 @@ namespace Rhythm.UI
                 var l = labels[i];
                 float k = (Time.unscaledTime - l.t0) / LabelLife;
                 if (k >= 1f) { l.root.gameObject.SetActive(false); labelPool.Push(l); labels.RemoveAt(i); continue; }
-                l.root.anchoredPosition = l.basePos + new Vector2(0, 10f * k);
+                l.root.anchoredPosition = l.basePos + new Vector2(0, -6f * k); // 아래로 살짝: 노트 쪽으로 번지지 않게
                 float a = k < 0.6f ? 1f : 1f - (k - 0.6f) / 0.4f;
                 var g = l.grade.color; g.a = a; l.grade.color = g;
                 var d = l.delta.color; d.a = a; l.delta.color = d;
@@ -444,8 +365,10 @@ namespace Rhythm.UI
                 lastSafe = sa; lastPixelRect = pixelRect;
                 var inter = Rect.MinMaxRect(Mathf.Max(sa.xMin, pixelRect.xMin), Mathf.Max(sa.yMin, pixelRect.yMin),
                                             Mathf.Min(sa.xMax, pixelRect.xMax), Mathf.Min(sa.yMax, pixelRect.yMax));
-                safe.anchorMin = new Vector2((inter.xMin - pixelRect.xMin) / pixelRect.width, (inter.yMin - pixelRect.yMin) / pixelRect.height);
-                safe.anchorMax = new Vector2((inter.xMax - pixelRect.xMin) / pixelRect.width, (inter.yMax - pixelRect.yMin) / pixelRect.height);
+                var min = new Vector2((inter.xMin - pixelRect.xMin) / pixelRect.width, (inter.yMin - pixelRect.yMin) / pixelRect.height);
+                var max = new Vector2((inter.xMax - pixelRect.xMin) / pixelRect.width, (inter.yMax - pixelRect.yMin) / pixelRect.height);
+                foreach (var rt in safeContents) { rt.anchorMin = min; rt.anchorMax = max; rt.offsetMin = rt.offsetMax = Vector2.zero; }
+                safe.anchorMin = min; safe.anchorMax = max;
                 safe.offsetMin = safe.offsetMax = Vector2.zero;
             }
         }

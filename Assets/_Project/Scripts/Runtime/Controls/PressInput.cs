@@ -21,6 +21,8 @@ namespace Rhythm.Controls
             public double Realtime;     // realtimeSinceStartup 기준
             public Vector2 ScreenPosition;
             public int FingerId;        // 키보드/마우스는 -1
+            /// <summary>자동 검수 등 코드가 넣은 입력. 이런 입력이 섞인 판은 최고 기록을 저장하지 않는다.</summary>
+            public bool Synthetic;
         }
 
         readonly List<Press> pending = new List<Press>();
@@ -74,5 +76,12 @@ namespace Rhythm.Controls
         }
 
         public void Clear() => pending.Clear();
+
+        /// <summary>검수·테스트용 입력을 넣는다(Synthetic 표시). 이후 경로는 실제 입력과 같다.</summary>
+        public void Inject(Press press)
+        {
+            press.Synthetic = true;
+            pending.Add(press);
+        }
     }
 }
