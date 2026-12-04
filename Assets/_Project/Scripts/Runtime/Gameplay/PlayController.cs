@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Rhythm.Controls;
 using Rhythm.Core;
+using Rhythm.QA;
 using Rhythm.Save;
 using Rhythm.Settings;
 using Rhythm.Songs;
@@ -81,6 +82,7 @@ namespace Rhythm.Gameplay
         Chart chart;
         TapJudgeSession session;
         ScoreKeeper score;
+        QaReporter qa;
         BestRecord best;
         AudioClip clip;
         State state;
@@ -157,6 +159,16 @@ namespace Rhythm.Gameplay
             featured = playable.Find(e => e.id == featuredId) ?? (playable.Count > 0 ? playable[0] : null);
             current = featured;
             hud.SetScore(0, 0, null, hasBest: false);
+
+            // QA 신고(S-QATools): 창이 뜨면 게임을 멈추고, 지금 곡·모드·점수를 함께 보낸다
+            qa = QaReporter.Create();
+            qa.GetContext = QaContext;
+            qa.Opening += () =>
+            {
+                if (state == State.Playing) Pause();
+                else if (state == State.Calibrating) CancelCalibration();
+            };
+
             OpenModeMenu(); // 처음에는 진입 화면(대표곡 카드, 마지막 모드·난이도가 선택된 상태)
         }
 
@@ -431,6 +443,8 @@ namespace Rhythm.Gameplay
         void Update()
         {
             HandleHotkeys();
+            // 신고 단추는 플레이·싱크 측정 중에는 숨긴다(입력 영역과 겹치지 않게)
+            qa.ButtonVisible = state != State.Playing && state != State.Calibrating;
 
             presses.Clear();
             input.Drain(presses);
@@ -591,10 +605,34 @@ namespace Rhythm.Gameplay
             else Pause(); // 앱이 백그라운드로 가면 자동 일시정지
         }
 
+        /// <summary>QA 신고에 붙는 진행 상황(작고 읽기 쉬운 값만).</summary>
+        Dictionary<string, object> QaContext()
+        {
+            var c = new Dictionary<string, object>
+            {
+                ["state"] = state.ToString(),
+                ["song"] = songId,
+                ["title"] = songTitle,
+                ["mode"] = style.ToString(),
+                ["difficulty"] = difficulty,
+                ["inputOffsetMs"] = Mathf.RoundToInt((float)(InputOffset * 1000)),
+                ["hitSound"] = hitSoundOn,
+                ["screen"] = screenMode.ToString(),
+            };
+            if (score != null)
+            {
+                c["songTime"] = System.Math.Round(clock.Now, 2);
+                c["score"] = score.DisplayScore;
+                c["combo"] = score.Combo;
+            }
+            return c;
+        }
+
         void HandleHotkeys()
         {
             var kb = Keyboard.current;
             if (kb == null) return;
+            if (QaReporter.BlocksInput) return; // 신고 창에 글을 쓰는 중(같은 Esc로 재개되지 않게 닫힌 프레임도)
             if (state == State.Choosing)
             {
                 if (kb.digit1Key.wasPressedThisFrame || kb.numpad1Key.wasPressedThisFrame) SelectStyle(PlayStyle.Lane);
