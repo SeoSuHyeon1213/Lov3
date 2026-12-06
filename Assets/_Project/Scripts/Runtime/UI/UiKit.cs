@@ -61,6 +61,8 @@ namespace Rhythm.UI
         public static readonly Color Panel = SpriteFactory.Hex("#221e31");
         public static readonly Color PanelLine = Line;
         public static readonly Color LateChip = SpriteFactory.Hex("#ff9f45");
+        /// <summary>고스트(NOVA) 정체성: 무대 오른쪽 보라 조명과 같은 색. 주황(늦음·뒤짐)과 겹치지 않게 고스트 표시에만 쓴다.</summary>
+        public static readonly Color Ghost = SpriteFactory.Hex("#b18cff");
 
         public static RectTransform Rect(Transform parent, string name)
         {

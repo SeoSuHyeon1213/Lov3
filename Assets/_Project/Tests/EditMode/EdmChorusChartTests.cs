@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -107,6 +107,40 @@ namespace Rhythm.Tests
                 var common = a.Select(p => p.step).Intersect(b.Select(p => p.step)).ToList();
                 Assert.GreaterOrEqual(common.Count, 5);
                 foreach (int s in common) Assert.AreEqual(a.First(p => p.step == s).x, b.First(p => p.step == s).x, $"어려움 bar {src}/{dst} step {s}");
+            }
+        }
+
+        /// <summary>
+        /// 도입 익히기(2026-12-05): 쉬움·어려움 공통 정박(bar −5 ~ −1 = 140.80~148.40)에서 한 열 탭 → 인접 열 연속 탭(오른쪽·왼쪽) → 방향 전환 순.
+        /// 후렴(드롭 이후) 노트는 도입 추가 전 채보(Reviews/edm.before-intro-teach.json)와 시각·열이 모두 같다.
+        /// </summary>
+        [Test]
+        public void Intro_TeachesTap_ThenAdjacentRuns_ThenReversal_AndChorusIsUnchanged()
+        {
+            var f = Edm;
+            var before = SongChartFile.FromJson(File.ReadAllText("Reviews/edm.before-intro-teach.json"));
+            const float a = -0.75f, b = -0.25f, c = 0.25f, d = 0.75f;
+            var expect = new Dictionary<int, (int step, float x)[]>
+            {
+                [-5] = new[] { (0, c), (8, c) },           // 한 열 탭(2박 간격)
+                [-4] = new[] { (0, b), (8, b) },           // 옆 열로 옮긴 탭
+                [-3] = new[] { (0, a), (4, b), (8, c) },   // 인접 열 연속 → 오른쪽
+                [-2] = new[] { (0, d), (4, c), (8, b) },   // 인접 열 연속 ← 왼쪽
+                [-1] = new[] { (0, b), (4, c), (8, b) },   // 방향 전환
+            };
+            double drop = Step(f, 0, 0);
+            foreach (var diff in new[] { "쉬움", "어려움" })
+            {
+                var chart = f.ToChart(diff);
+                int intro = chart.Taps.Count(n => n.Time < drop - 1e-3);
+                Assert.AreEqual(13, intro, $"{diff}: 도입 노트 수");
+                foreach (var kv in expect)
+                    CollectionAssert.AreEqual(kv.Value, Bar(f, chart, kv.Key), $"{diff} bar {kv.Key}");
+                Assert.AreEqual(f.beats[ChorusBeat0 - 20], chart.Taps[0].Time, 0.0015, $"{diff}: 첫 노트 = 도입 첫 박(140.80)");
+                // 후렴 이후는 그대로(시각·열)
+                var now = chart.Taps.Where(n => n.Time >= drop - 1e-3).Select(n => (Math.Round(n.Time, 4), n.X)).ToList();
+                var old = before.ToChart(diff).Taps.Where(n => n.Time >= drop - 1e-3).Select(n => (Math.Round(n.Time, 4), n.X)).ToList();
+                CollectionAssert.AreEqual(old, now, $"{diff}: 후렴 패턴 유지");
             }
         }
 

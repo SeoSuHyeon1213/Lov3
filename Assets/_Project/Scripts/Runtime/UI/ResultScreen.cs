@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Rhythm.Core;
 using Rhythm.Gameplay;
@@ -27,9 +27,13 @@ namespace Rhythm.UI
             public int GhostScore;
             public bool GhostIsSample;
             public double SongStart, SongEnd;   // 놓친 위치 막대의 시간축(곡 시간)
+            public bool CanPractice;            // 놓친 구간이 있으면 '이 구간 연습' 버튼(연습 판 결과에서는 쓰지 않음)
+            public bool IsPractice;             // 구간 연습 판의 결과: 기록·승패 없음, 다시 연습 / 전체 판 다시
+            public string FullRunLabel;         // 연습 결과의 전체 판 버튼 글자(같은 상대 대전 / 솔로)
+            public PracticeComparison? Comparison; // 연습 결과: 같은 대상 노트의 원래 판 → 이번 연습 Miss(기준 = 원래 판)
         }
 
-        public event Action RetryRequested, MenuRequested, RandomRequested;
+        public event Action RetryRequested, MenuRequested, RandomRequested, PracticeRequested, FullRunRequested;
 
         const float ColW = 372;
         GameObject root;
@@ -48,6 +52,17 @@ namespace Rhythm.UI
         public string RetryText => retryLabel.text;
         public Button MenuButton { get; private set; }
         public Button RandomButton { get; private set; }
+        /// <summary>가장 많이 놓친 구간 연습(놓친 노트가 있을 때만 보임).</summary>
+        public Button PracticeButton { get; private set; }
+        /// <summary>연습 결과에서 같은 곡·난이도·모드(·같은 상대)의 전체 판을 다시 시작.</summary>
+        public Button FullRunButton { get; private set; }
+        Text fullRunLabel;
+        public string FullRunText => fullRunLabel.text;
+        public bool PracticeOffered => PracticeButton != null && PracticeButton.gameObject.activeSelf;
+        public bool FullRunOffered => FullRunButton != null && FullRunButton.gameObject.activeSelf;
+        public string BestChipText => bestText.text;
+        public string MissNoteText => missNote.text;
+        public string CaptionText => caption.text;
         public RectTransform Content { get; private set; }
         public bool IsOpen => root != null && root.activeSelf;
 
@@ -126,6 +141,10 @@ namespace Rhythm.UI
                 .Place(new Vector2(0, 1), new Vector2(X, -254), new Vector2(ColW, 10));
             missNote = UiKit.Label(card, "MissNote", "", 13, UiKit.Text, TextAnchor.UpperLeft);
             missNote.rectTransform.Place(new Vector2(0, 1), new Vector2(X, -274), new Vector2(ColW, 40));
+            // 놓친 구간 바로 아래(카드 안): 그 구간만 연습
+            PracticeButton = UiKit.Button(card, "Practice", "이 구간 연습  (P)", UiKit.ButtonKind.Secondary, new Vector2(176, 34), () => PracticeRequested?.Invoke(), 14);
+            ((RectTransform)PracticeButton.transform).Place(new Vector2(0, 1), new Vector2(X + ColW - 176, -318), new Vector2(176, 34));
+            PracticeButton.gameObject.SetActive(false);
 
             // ---- 동작: 다시 도전(주), 곡 선택, 무작위 곡 ----
             RetryButton = UiKit.Button(Content, "Retry", "다시 도전  (R)", UiKit.ButtonKind.Primary, new Vector2(230, 60), () => RetryRequested?.Invoke(), 18);
@@ -135,18 +154,28 @@ namespace Rhythm.UI
             ((RectTransform)MenuButton.transform).Place(new Vector2(1, 0), new Vector2(-274, 28), new Vector2(170, UiKit.SecondaryH));
             RandomButton = UiKit.Button(Content, "Random", "무작위 곡  (N)", UiKit.ButtonKind.Ghost, new Vector2(150, UiKit.GhostH), () => RandomRequested?.Invoke());
             ((RectTransform)RandomButton.transform).Place(new Vector2(0, 0), new Vector2(28, 30), new Vector2(150, UiKit.GhostH));
+            // 연습 결과에서만: 원래 판(같은 곡·난이도·모드, 대전이면 같은 상대)으로 복귀
+            FullRunButton = UiKit.Button(Content, "FullRun", "전체 판 다시  (F)", UiKit.ButtonKind.Secondary, new Vector2(230, UiKit.SecondaryH), () => FullRunRequested?.Invoke());
+            ((RectTransform)FullRunButton.transform).Place(new Vector2(1, 0), new Vector2(-458, 28), new Vector2(230, UiKit.SecondaryH));
+            fullRunLabel = FullRunButton.GetComponentInChildren<Text>();
+            FullRunButton.gameObject.SetActive(false);
 
             root.SetActive(false);
         }
 
         public void Show(Info info)
         {
-            foreach (var g in dynamic) Destroy(g);
+            foreach (var g in dynamic) { if (Application.isPlaying) Destroy(g); else DestroyImmediate(g); } // 편집 모드 검사에서도
             dynamic.Clear();
 
             caption.text = info.Caption;
             score.text = info.Score.ToString("N0");
-            if (info.RecordSkipped)
+            if (info.IsPractice)
+            {
+                bestChip.color = UiKit.Raised; bestText.color = UiKit.Text;
+                bestText.text = "구간 연습 · 기록·승패 저장 안 함";
+            }
+            else if (info.RecordSkipped)
             {
                 bestChip.color = UiKit.Raised; bestText.color = UiKit.Muted;
                 bestText.text = "테스트 입력 · 기록 저장 안 함";
@@ -166,8 +195,17 @@ namespace Rhythm.UI
             tileValues[2].text = info.Good.ToString();
             tileValues[3].text = info.Miss.ToString();
             bool versus = !string.IsNullOrEmpty(info.GhostName);
-            vsBox.gameObject.SetActive(versus);
-            if (versus)
+            bool compare = info.IsPractice && info.Comparison.HasValue;
+            vsBox.gameObject.SetActive(versus || compare); // 연습 판은 상대가 없어 같은 자리에 Miss 비교를 둔다
+            if (compare)
+            {
+                var c = info.Comparison.Value;
+                vsOutcome.text = CompareWord(c);
+                vsOutcome.color = c.Change < 0 ? UiKit.Accent : c.Change > 0 ? UiKit.LateText : UiKit.Text;
+                vsLine.text = $"Miss {c.OriginalMisses} → {c.PracticeMisses}  (원래 판 → 이번)";
+                vsSub.text = $"같은 노트 {c.Targets}개 · " + (c.Change < 0 ? $"{-c.Change}개 줄임" : c.Change > 0 ? $"{c.Change}개 늘어남" : "변화 없음");
+            }
+            else if (versus)
             {
                 var o = Versus.Outcome(info.Score, info.GhostScore);
                 vsOutcome.text = o == VersusOutcome.Win ? "승리" : o == VersusOutcome.Lose ? "패배" : "무승부";
@@ -175,7 +213,11 @@ namespace Rhythm.UI
                 vsLine.text = $"VS {info.GhostName} {info.GhostScore:N0} · {Versus.DiffText(info.Score - info.GhostScore)}";
                 vsSub.text = info.GhostIsSample ? "샘플 고스트 · 개인 기록과 따로 비교" : "고스트 · 개인 기록과 따로 비교";
             }
-            retryLabel.text = versus ? "같은 상대와 다시 도전  (R)" : "다시 도전  (R)";
+            retryLabel.text = info.IsPractice ? "이 구간 다시 연습  (R)" : versus ? "같은 상대와 다시 도전  (R)" : "다시 도전  (R)";
+            FullRunButton.gameObject.SetActive(info.IsPractice);
+            fullRunLabel.text = string.IsNullOrEmpty(info.FullRunLabel) ? "전체 판 다시  (F)" : info.FullRunLabel;
+            PracticeButton.gameObject.SetActive(!info.IsPractice && info.CanPractice && info.Report != null && info.Report.MostMissed.HasValue);
+            missTitle.text = info.IsPractice ? "이번 연습에서 놓친 노트" : "가장 많이 놓친 구간";
             maxCombo.text = $"최대 콤보 {info.MaxCombo} / {info.NoteCount}" + (info.Miss == 0 && info.NoteCount > 0 ? "  · 풀 콤보" : "");
 
             var r = info.Report;
@@ -222,9 +264,18 @@ namespace Rhythm.UI
                 missNote.text = $"{where}{UiKit.Clock(w.Start - info.SongStart)}–{UiKit.Clock(w.End - info.SongStart)} 사이 Miss {w.Misses}개 (그 구간 노트 {w.Notes}개)";
             }
             else missNote.text = info.NoteCount > 0 ? "놓친 노트가 없습니다." : "판정한 노트가 없습니다.";
+            // 연습: 놓친 노트가 있으면 둘째 줄(카드 안 여유 자리)에 원래 판과의 노트별 비교
+            if (info.IsPractice && info.Comparison.HasValue && info.Comparison.Value.PracticeMisses > 0)
+            {
+                var c = info.Comparison.Value;
+                missNote.text += $"\n다시 놓침 {c.StillMissed} · 새로 놓침 {c.NewlyMissed} (원래 판에서 친 노트)";
+            }
 
             root.SetActive(true);
         }
+
+        /// <summary>원래 판 → 이번 연습 Miss 변화 한 단어: 개선 / 악화 / 동일.</summary>
+        public static string CompareWord(PracticeComparison c) => c.Change < 0 ? "개선" : c.Change > 0 ? "악화" : "동일";
 
         /// <summary>
         /// 타이밍 안내. 기본 모드는 판정선, 서클 모드는 수축 링(판정 시각에 원 테두리와 겹침)을 기준으로 말한다.

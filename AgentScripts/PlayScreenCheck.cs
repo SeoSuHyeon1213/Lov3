@@ -88,6 +88,7 @@ foreach (var mode in new[] { ScreenMode.FullScreen, ScreenMode.SixteenNine })
     double chorusStart = chart.Sections.First(s => s.IsChorus).Start;
     int stopAt = chart.Taps.ToList().FindIndex(n => n.Time > chorusStart + 6.0);
     int touchOffsetHits = 0, touchOffsetTotal = 0;
+    float maxFrameMs = 0;
     for (int i = 0; i < stopAt; i++)
     {
         double target = chart.Taps[i].Time + deltas[i % deltas.Length] + pc.InputOffset;
@@ -106,6 +107,7 @@ foreach (var mode in new[] { ScreenMode.FullScreen, ScreenMode.SixteenNine })
             sp = cam.WorldToScreenPoint(new Vector3(PlayfieldLayout.NormToWorldX(nx), PlayfieldLayout.LineY - 0.4f, 0));
         }
         pi.Inject(new PressInput.Press { Realtime = target - clock.RealtimeToSongTime(0), ScreenPosition = sp, FingerId = i % 2 });
+        maxFrameMs = Mathf.Max(maxFrameMs, Time.unscaledDeltaTime * 1000f);
         await Wait.Until(() => Time.frameCount % 1 == 0, 500);
         await RealWait(0.02);
 
@@ -168,16 +170,20 @@ foreach (var mode in new[] { ScreenMode.FullScreen, ScreenMode.SixteenNine })
                 var b = sr.bounds;
                 if (b.max.x > -PlayfieldLayout.HalfWidth && b.min.x < PlayfieldLayout.HalfWidth) lightsInside++;
             }
-            await Shot($"Screenshots/play_{tag}_chorus.png");
+            // 프레임 끝 캡처(기다리지 않음): 0.4초 기다리면 그사이 0.2초 간격 노트(어려움 개편 후)의 입력이 Miss 확정 뒤에 들어간다
+            ScreenCapture.CaptureScreenshot($"Screenshots/play_{tag}_chorus.png");
         }
     }
     var rec = (List<JudgeRecord>)typeof(PlayController).GetField("records", F).GetValue(pc);
     judged = rec.Count; hits = rec.Count(r => r.IsHit);
     line.Add($"  판정 {judged}개 중 히트 {hits} (위치 어긋난 입력 {touchOffsetTotal}개 포함), Miss {rec.Count(r => !r.IsHit)}");
+    foreach (var r in rec.Where(r => !r.IsHit)) line.Add($"    Miss: 노트 {r.NoteIndex} @{chart.Taps[r.NoteIndex].Time:0.000}s, 의도 오차 {deltas[r.NoteIndex % deltas.Length] * 1000:0}ms, 위치 어긋남 {r.NoteIndex % 3 == 1}");
+    line.Add($"  최대 프레임 {maxFrameMs:0.0}ms");
     line.Add($"  판정 글자 검사 {labelChecks}회, 다음 노트 길과 겹침 {labelBad}");
     line.Add($"  {comboText}");
     line.Add($"  후렴 조명: 시작 직후 {chorusAtStart:0.00}, 후렴 중 {chorusIn:0.00}, 조명 {lightCount}개 중 플레이필드 안 {lightsInside}");
     typeof(PlayController).GetMethod("End", F).Invoke(pc, null);
+    await Wait.Until(() => typeof(PlayController).GetField("state", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pc).ToString() == "Ended", 5000); // 고스트 판: 곡 종료 연출 뒤 결과
     line.Add($"  종료: 기록 건너뜀 {pc.LastRunSkippedRecord}");
     foreach (var s in line) log.AppendLine(s);
 }

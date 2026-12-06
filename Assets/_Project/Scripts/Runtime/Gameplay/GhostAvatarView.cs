@@ -21,6 +21,8 @@ namespace Rhythm.Gameplay
     ///   매 프레임 발을 바닥에 붙인다(접지).
     /// 고스트 표현: 같은 NOVA 모델·리그를 쓰고, 원본 머티리얼 에셋은 그대로 둔 채 인스턴스 머티리얼만 어둡게 한다(GhostTint).
     ///   테두리 빛(rimLight)이 윤곽을 살린다.
+    /// 플레이어 표현: 고른 캐릭터(PlayerLook, NOVA·RIO)의 모델을 쓰고, 의상 색은 같은 UV의 의상 마스크로 구운 텍스처(OutfitTinter)를
+    ///   인스턴스 머티리얼에만 넣는다(피부·머리·눈·원본 에셋 그대로). 고스트는 언제나 원본 NOVA다.
     /// </summary>
     public sealed class GhostAvatarView : MonoBehaviour
     {
@@ -42,6 +44,9 @@ namespace Rhythm.Gameplay
         public static float StageX => PlayfieldLayout.NormToWorldX(StageXNorm);
         bool ghostAppearance;
         float PerformerX => ghostAppearance ? StageX : -StageX;
+        /// <summary>공연자 표시 색: 플레이어(왼쪽) 청록, 고스트 NOVA(오른쪽) 보라 — 무대 그림의 양옆 조명과 같은 쪽·같은 색.</summary>
+        public Color Signature => ghostAppearance ? StageView.BeamB : StageView.BeamA;
+        public bool IsGhostAppearance => ghostAppearance;
         bool swapDanceRoles;
         int danceBeatOffset;
         int neckTurn = -1;
@@ -168,14 +173,42 @@ namespace Rhythm.Gameplay
             }
         }
 
-        public void Build(Camera camera, bool asGhost = true)
+        public void Build(Camera camera, bool asGhost = true, CharacterDef character = null, OutfitLook? outfit = null)
         {
             ghostAppearance = asGhost;
+            // 고스트는 언제나 원본 NOVA(고른 캐릭터·의상과 무관)
+            Character = asGhost || character == null ? PlayerLook.Default : character;
             BuildStage();
-            var prefab = Resources.Load<GameObject>(ModelResource);
+            var prefab = Resources.Load<GameObject>(Character.ModelResource);
+            if (Character != PlayerLook.Default && !CharacterDef.HasHumanoidModel(Character.ModelResource))
+            {
+                Character = PlayerLook.Default; // 고른 캐릭터 에셋이 없으면 NOVA로
+                prefab = Resources.Load<GameObject>(Character.ModelResource);
+            }
             if (prefab != null) BuildModel(prefab);
             else BuildFallback();
+            if (!asGhost && outfit.HasValue) SetOutfit(outfit.Value);
             gameObject.SetActive(false);
+        }
+
+        /// <summary>지금 모델의 캐릭터(고스트는 언제나 NOVA).</summary>
+        public CharacterDef Character { get; private set; }
+        /// <summary>적용된 의상 색(검수용). 고스트·대체 실루엣은 언제나 기본.</summary>
+        public OutfitLook Outfit { get; private set; } = PlayerLook.Outfits[0];
+        /// <summary>의상 색을 구운 텍스처(기본 색이면 null, 검수용).</summary>
+        public RenderTexture OutfitTexture => outfitTex;
+        RenderTexture outfitTex;
+        Texture originalBaseMap;
+
+        /// <summary>플레이어 의상 색을 바꾼다(인스턴스 머티리얼만). 고스트에는 적용하지 않는다.</summary>
+        public void SetOutfit(OutfitLook preset)
+        {
+            if (ghostAppearance || skinMat == null) return;
+            if (originalBaseMap == null) originalBaseMap = OutfitTinter.BaseMapOf(skinMat);
+            OutfitTinter.Release(ref outfitTex);
+            outfitTex = OutfitTinter.Bake(originalBaseMap, Character, preset);
+            OutfitTinter.SetBaseMap(skinMat, outfitTex != null ? outfitTex : originalBaseMap);
+            Outfit = outfitTex != null ? preset : PlayerLook.Outfits[0];
         }
 
         SpriteRenderer Sprite(string name, Sprite sprite, Color color, Vector2 pos, Vector2 size, int order, float rotZ = 0)
@@ -203,7 +236,10 @@ namespace Rhythm.Gameplay
                 float len = top - y + 0.4f;
                 var beam = Sprite("PerformerSpot", SpriteFactory.FadeUp, Color.clear, new Vector2(x + dir * 0.9f, y + len / 2f - 0.2f), new Vector2(1.3f, len), StageLayers.PerformerFloor, dir * 9f);
                 beam.flipY = true;
-                spots.Add((beam, k == 0 ? StageView.BeamA : StageView.BeamB, k * 0.5f));
+                // 위 조명: 자기 색(플레이어 청록 · 고스트 보라)을 바깥쪽에, 상대 색을 안쪽에 약하게 — 누가 누군지 색으로도 구분
+                var own = Signature; var other = ghostAppearance ? StageView.BeamA : StageView.BeamB;
+                bool outer = ghostAppearance ? dir > 0 : dir < 0;
+                spots.Add((beam, outer ? own : Color.Lerp(other, own, 0.6f), k * 0.5f));
             }
             floor = Sprite("StageFloor", SpriteFactory.SoftDisc, FloorColor, new Vector2(x, y), new Vector2(4.2f, 0.9f), StageLayers.PerformerFloor);
             floorGlow = Sprite("StageFloorGlow", SpriteFactory.SoftDisc, Color.clear, new Vector2(x, y), new Vector2(3.2f, 0.62f), StageLayers.PerformerFloor);
@@ -220,7 +256,7 @@ namespace Rhythm.Gameplay
             performer = new GameObject("Performer").transform;
             performer.SetParent(transform, false);
             var go = Instantiate(prefab, performer);
-            go.name = ghostAppearance ? "GhostModel" : "PlayerModel";
+            go.name = ghostAppearance ? "GhostModel" : "PlayerModel_" + Character.Id;
             model = go.transform;
             model.localPosition = Vector3.zero;
             animator = go.GetComponent<Animator>() ?? go.AddComponent<Animator>();
@@ -565,7 +601,7 @@ namespace Rhythm.Gameplay
                 var c = s.c; c.a = chorus * (0.035f + 0.06f * Mathf.Pow(1f - p, 2f)); // 플레이필드 안이라 양옆 빔보다 약하게
                 s.sr.color = c;
             }
-            var g = StageView.BeamA; g.a = 0.10f + chorus * (0.18f + 0.14f * bounce);
+            var g = Signature; g.a = 0.13f + chorus * (0.18f + 0.14f * bounce); // 바닥 빛 = 자기 색(평소에도 보이게 살짝)
             floorGlow.color = g;
             if (keyLight != null)
             {
@@ -700,6 +736,7 @@ namespace Rhythm.Gameplay
         {
             poseHandler?.Dispose();
             poseHandler = null;
+            OutfitTinter.Release(ref outfitTex);
             if (depthMat != null)
             {
                 if (Application.isPlaying) Destroy(depthMat); else DestroyImmediate(depthMat);

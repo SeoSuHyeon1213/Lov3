@@ -83,6 +83,13 @@ namespace Rhythm.Gameplay
         /// </summary>
         public bool BackdropCovers(float visibleHalf)
         {
+            // 무대 그림(있으면): 시차를 적용한 뒤 화면 네 변을 모두 덮어야 한다
+            SyncBackdrop();
+            if (Backdrop != null)
+            {
+                var bb = Backdrop.bounds;
+                if (!(bb.min.x <= -visibleHalf + 1e-4f && bb.max.x >= visibleHalf - 1e-4f && bb.min.y <= -PlayfieldLayout.OrthoSize + 1e-4f && bb.max.y >= PlayfieldLayout.OrthoSize - 1e-4f)) return false;
+            }
             if (crowdFloors.Count == 0) return true; // 양옆 공간이 없으면 바닥 없음
             float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue;
             float leftInner = float.MinValue, rightInner = float.MaxValue;
@@ -97,6 +104,22 @@ namespace Rhythm.Gameplay
         }
         readonly List<(Transform t, float phase, float baseY, float amp)> crowd = new List<(Transform, float, float, float)>();
 
+        /// <summary>
+        /// 네온 무대 그림(Resources/Art/NeonEdmStage, 없으면 null → 기존 단색 무대). 관객 묶음 맨 뒤에 화면을 덮게 깔고 감광한다.
+        /// 양옆 트러스·네온(청록 왼쪽·보라 오른쪽)은 플레이필드 바깥에 오고, 플레이필드는 거의 불투명한 판이 덮어 노트 대비를 지킨다.
+        /// </summary>
+        public static System.Func<Sprite> BackdropSource = () => Rhythm.UI.SongArt.Stage();
+        public static readonly Color BackdropTint = new Color(0.62f, 0.62f, 0.66f, 1f);
+        /// <summary>플레이필드 판 불투명도(무대 그림이 있을 때). 아래쪽 바닥 빛만 살짝 비친다.</summary>
+        public const float FieldAlphaOverBackdrop = 0.9f;
+        public SpriteRenderer Backdrop { get; private set; }
+        /// <summary>무대 그림이 카메라 연출(관객 묶음 확대·이동)을 따라가는 비율. 1보다 작아 먼 배경처럼 덜 움직인다(시차).</summary>
+        public const float BackdropParallax = 0.35f;
+        Transform backdropRoot;
+        /// <summary>시차 무대 그림 묶음(관객 묶음 밖, 카메라 연출을 BackdropParallax만큼만 따라감). 고정 요소가 아니다.</summary>
+        public Transform ParallaxRoot => backdropRoot;
+        SpriteRenderer field, fieldShade;
+
         public void Build(Camera camera)
         {
             cam = camera;
@@ -106,8 +129,8 @@ namespace Rhythm.Gameplay
             float w = PlayfieldLayout.Width;
             float line = PlayfieldLayout.LineY;
 
-            Quad("Field", SpriteFactory.White, FieldTop, new Vector2(0, 0), new Vector2(w, h), StageLayers.Field);
-            Quad("FieldShade", SpriteFactory.FadeUp, FieldBottom, new Vector2(0, 0), new Vector2(w, h), StageLayers.FieldShade);
+            field = Quad("Field", SpriteFactory.White, FieldTop, new Vector2(0, 0), new Vector2(w, h), StageLayers.Field);
+            fieldShade = Quad("FieldShade", SpriteFactory.FadeUp, FieldBottom, new Vector2(0, 0), new Vector2(w, h), StageLayers.FieldShade);
             edgeL = Quad("EdgeL", SpriteFactory.White, Edge, new Vector2(-w / 2, 0), new Vector2(0.03f, h), StageLayers.Guide);
             edgeR = Quad("EdgeR", SpriteFactory.White, Edge, new Vector2(w / 2, 0), new Vector2(0.03f, h), StageLayers.Guide);
 
@@ -121,6 +144,8 @@ namespace Rhythm.Gameplay
             laneOnly.Add(Quad("LineGlow", SpriteFactory.White, glow, new Vector2(0, line), new Vector2(w, 0.16f), StageLayers.LineGlow));
             laneOnly.Add(Quad("Line", SpriteFactory.White, LineColor, new Vector2(0, line), new Vector2(w, 0.05f), StageLayers.Line));
 
+            backdropRoot = new GameObject("Backdrop").transform; // 관객 묶음 밖(카메라 연출을 일부만 따라간다)
+            backdropRoot.SetParent(transform, false);
             crowdRoot = new GameObject("Crowd").transform;
             crowdRoot.SetParent(transform, false);
         }
@@ -136,6 +161,7 @@ namespace Rhythm.Gameplay
             if (cam == null) return;
             float visibleHalf = PlayfieldLayout.OrthoSize * cam.aspect;
             if (!Mathf.Approximately(visibleHalf, builtForHalfWidth)) RebuildCrowd(visibleHalf);
+            SyncBackdrop();
         }
 
         /// <summary>박자에 맞춘 관객 움직임. beatPhase는 0(박) ~ 1(다음 박 직전).</summary>
@@ -169,10 +195,23 @@ namespace Rhythm.Gameplay
             }
         }
 
+        /// <summary>시차: 무대 그림은 관객 묶음의 확대·이동을 BackdropParallax만큼만 따라간다(확대 1·이동 0이면 그대로).</summary>
+        void SyncBackdrop()
+        {
+            if (backdropRoot == null || crowdRoot == null) return;
+            float z = 1f + (crowdRoot.localScale.x - 1f) * BackdropParallax;
+            backdropRoot.localScale = new Vector3(z, z, 1);
+            backdropRoot.localPosition = crowdRoot.localPosition * BackdropParallax;
+        }
+
         void RebuildCrowd(float visibleHalf)
         {
             builtForHalfWidth = visibleHalf;
-            for (int i = crowdRoot.childCount - 1; i >= 0; i--) Destroy(crowdRoot.GetChild(i).gameObject);
+            for (int i = crowdRoot.childCount - 1; i >= 0; i--)
+            {
+                var child = crowdRoot.GetChild(i).gameObject;
+                if (Application.isPlaying) Destroy(child); else DestroyImmediate(child);
+            }
             crowd.Clear();
             beams.Clear();
             floorGlow.Clear();
@@ -187,10 +226,12 @@ namespace Rhythm.Gameplay
         void BuildCrowd(float visibleHalf)
         {
 
+            float bottom = -PlayfieldLayout.OrthoSize;
+            BuildBackdrop(visibleHalf, bottom);
+
             float side = visibleHalf - PlayfieldLayout.HalfWidth;
             if (side < 0.6f) return; // 양옆 공간이 거의 없으면 관객을 두지 않는다
 
-            float bottom = -PlayfieldLayout.OrthoSize;
             foreach (int dir in new[] { -1, 1 })
             {
                 float inner = PlayfieldLayout.HalfWidth + 0.35f;
@@ -199,7 +240,8 @@ namespace Rhythm.Gameplay
                 // 관객 바닥: 보이는 폭은 플레이필드 끝 ~ 화면 끝 그대로지만, 플레이필드 밑(가운데 0)부터 화면 밖 2까지 깔아 둔다.
                 // (플레이필드 배경이 불투명하게 덮으므로 배율 1에서는 똑같고, 무대 카메라가 확대해도 바닥 끝이 드러나지 않는다)
                 float floorOuter = visibleHalf + 2f;
-                var floor = Quad("CrowdFloor", SpriteFactory.FadeUp, CrowdFloor, new Vector2(dir * floorOuter / 2f, bottom + 2.35f), new Vector2(floorOuter, 4.7f), -1);
+                var floorColor = CrowdFloor; if (Backdrop != null) floorColor.a = 0.55f; // 무대 그림의 바닥 반사가 비치게
+                var floor = Quad("CrowdFloor", SpriteFactory.FadeUp, floorColor, new Vector2(dir * floorOuter / 2f, bottom + 2.35f), new Vector2(floorOuter, 4.7f), -1);
                 floor.transform.SetParent(crowdRoot, true);
                 crowdFloors.Add(floor);
 
@@ -230,6 +272,34 @@ namespace Rhythm.Gameplay
                     crowd.Add((person, (i * 0.37f) % 1f * 0.25f, baseY, back ? 0.12f : 0.18f));
                 }
             }
+        }
+
+        /// <summary>
+        /// 무대 그림: 폭은 화면 + 여유(카메라 연출 이동분), 아래 끝은 화면 아래보다 0.6 아래에 맞춘다(그림의 바닥이 화면 아래쪽에 오게).
+        /// 높이가 모자라면 높이에 맞춰 키운다(cover). 순서 −10: 관객 바닥(−1)·후렴 빔(−2)보다 뒤.
+        /// </summary>
+        void BuildBackdrop(float visibleHalf, float bottom)
+        {
+            Backdrop = null;
+            for (int i = backdropRoot.childCount - 1; i >= 0; i--)
+            {
+                var child = backdropRoot.GetChild(i).gameObject;
+                if (Application.isPlaying) Destroy(child); else DestroyImmediate(child); // 편집 모드 검사에서도
+            }
+            var sp = BackdropSource != null ? BackdropSource() : null;
+            bool on = sp != null;
+            if (field) { var c = FieldTop; c.a = on ? FieldAlphaOverBackdrop : 1f; field.color = c; var s = FieldBottom; s.a = on ? 0.75f : 1f; fieldShade.color = s; }
+            cam.backgroundColor = on ? Color.black : Ground;
+            if (!on) return;
+            float aspect = sp.bounds.size.x / sp.bounds.size.y;
+            const float margin = 0.4f; // 트러스·네온(그림 양끝 10%)이 화면 가장자리에 보이게 여유는 작게
+            float wNeed = 2f * (visibleHalf + margin), hNeed = PlayfieldLayout.ViewHeight + 2f * margin;
+            float bw = Mathf.Max(wNeed, hNeed * aspect), bh = bw / aspect;
+            var keepPos = backdropRoot.localPosition; var keepScale = backdropRoot.localScale;
+            backdropRoot.localPosition = Vector3.zero; backdropRoot.localScale = Vector3.one;
+            Backdrop = Quad("StageBackdrop", sp, BackdropTint, new Vector2(0, bottom - margin + bh / 2f), new Vector2(bw, bh), -10);
+            Backdrop.transform.SetParent(backdropRoot, true);
+            backdropRoot.localPosition = keepPos; backdropRoot.localScale = keepScale;
         }
 
         Transform Person(float x, float y, float scale, float alpha)

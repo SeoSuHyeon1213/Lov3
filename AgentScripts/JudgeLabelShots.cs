@@ -41,6 +41,7 @@ foreach (var (style, mode, tag) in new[] { (PlayStyle.Lane, ScreenMode.SixteenNi
     var rec = (System.Collections.Generic.List<JudgeRecord>)typeof(PlayController).GetField("records", F).GetValue(pc);
     log.AppendLine($"[{tag}] 판정 " + string.Join(", ", rec.Select(r => $"{r.Grade} {JudgeText.Delta(r.Delta)}")));
     typeof(PlayController).GetMethod("End", F).Invoke(pc, null);
+    await Wait.Until(() => typeof(PlayController).GetField("state", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pc).ToString() == "Ended", 5000); // 고스트 판: 곡 종료 연출 뒤 결과
 }
 pc.OpenModeMenu();
 if (Mode() != ScreenMode.FullScreen) typeof(PlayController).GetMethod("ToggleScreenMode", F).Invoke(pc, null);

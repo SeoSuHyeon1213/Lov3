@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
 using Rhythm.Core;
@@ -63,6 +63,12 @@ namespace Rhythm.Tests
             Assert.AreEqual("faa77290", ChartVersion.Of(beforeRework.ToChart("어려움")), "개편 전 어려움 버전");
             Assert.AreNotEqual(ChartVersion.Of(beforeRework.ToChart("어려움")), hard);
             Assert.AreNotEqual(ChartVersion.Of(beforeRework.ToChart("쉬움")), easy);
+            // 도입 익히기 추가 전 채보(2026-12-05)와도 다르다 → 그 버전(09a12bf2/c77f9bd6)의 최고 기록 파일은 남고 새 채보와 비교되지 않는다
+            var beforeIntro = SongChartFile.FromJson(File.ReadAllText("../Lov3/Reviews/edm.before-intro-teach.json"));
+            Assert.AreEqual("09a12bf2", ChartVersion.Of(beforeIntro.ToChart("쉬움")), "도입 추가 전 쉬움 버전");
+            Assert.AreEqual("c77f9bd6", ChartVersion.Of(beforeIntro.ToChart("어려움")), "도입 추가 전 어려움 버전");
+            Assert.AreNotEqual(ChartVersion.Of(beforeIntro.ToChart("쉬움")), easy);
+            Assert.AreNotEqual(ChartVersion.Of(beforeIntro.ToChart("어려움")), hard);
         }
 
         [Test]

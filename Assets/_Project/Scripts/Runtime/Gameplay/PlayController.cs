@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using Rhythm.Controls;
 using Rhythm.Core;
 using Rhythm.QA;
@@ -35,7 +35,7 @@ namespace Rhythm.Gameplay
     /// </summary>
     public sealed class PlayController : MonoBehaviour
     {
-        enum State { Choosing, Countdown, Playing, Paused, Outro, Ended, Settings, Calibrating }
+        enum State { Choosing, Countdown, Playing, Paused, Outro, Ended, Settings, Calibrating, Character }
 
         // 싱크 보정 클릭 트랙: 100 BPM(간격 0.6초 → ±0.3초까지 박을 구분), 준비 4 + 측정 16
         const double CalBpm = 100, CalFirstClick = 1.0, CalLeadIn = 0.3;
@@ -81,6 +81,15 @@ namespace Rhythm.Gameplay
         int ghostJudgedSeen;
         /// <summary>고스트 아바타(검수용).</summary>
         public GhostAvatarView Avatar => avatar;
+        /// <summary>무대 왼쪽 플레이어 공연자(고른 캐릭터·의상, 검수용).</summary>
+        public GhostAvatarView PlayerAvatar => playerAvatar;
+        AvatarPreview preview;
+        /// <summary>캐릭터 선택 화면 3D 미리보기(검수용).</summary>
+        public AvatarPreview CharacterPreview => preview;
+        public bool CharacterOpen => state == State.Character;
+        OutfitPart outfitPart = OutfitPart.Top;
+        /// <summary>캐릭터 화면에서 색을 바꾸는 중인 부위(검수용).</summary>
+        public OutfitPart EditingPart => outfitPart;
 
         [Header("무대 카메라 연출(고스트 대전: 배경 그룹만 확대, 노트·판정선·HUD·입력 고정)")]
         [Tooltip("카운트다운 무브 길이(초, 실시간). 카운트다운이 끝나기 countdownSettle초 전에 멈춘다.")]
@@ -145,6 +154,26 @@ namespace Rhythm.Gameplay
         /// <summary>마지막 결과 분석(검수용).</summary>
         public RunReport LastReport { get; private set; }
 
+        // ---------- 놓친 구간 연습 ----------
+        /// <summary>연습할 원래 판: 곡·난이도·모드·대전 여부·채보 지문과 가장 많이 놓친 구간. 연습을 거쳐도 바뀌지 않는다.</summary>
+        sealed class PracticeSource
+        {
+            public SongLibrary.Entry Song;
+            public string SongId, Difficulty, ChartVersion;
+            public PlayStyle Style;
+            public bool Versus;
+            public double Start, End;
+            public int[] MissedIndices;        // 원래 판에서 Miss인 노트 번호(연습 결과의 비교 기준, 다시 연습해도 그대로)
+            public ResultScreen.Info Result;   // 원래 판 결과(연습을 그만두면 여기로)
+        }
+        PracticeSource practiceSource;
+        bool practiceMode;      // 다음 Begin을 연습 판으로(다시 연습 포함)
+        PracticePlan practice;  // 지금 판이 연습이면 계획
+        /// <summary>지금 판의 연습 계획(연습이 아니면 null, 검수용).</summary>
+        public PracticePlan Practice => practice;
+        /// <summary>연습 판에서 판정 끝 시각(검수용).</summary>
+        public bool IsPracticing => practice != null;
+
         void Start()
         {
             QualitySettings.vSyncCount = 0;
@@ -157,12 +186,17 @@ namespace Rhythm.Gameplay
             hitEffects = new GameObject("HitEffects").AddComponent<HitEffects>();
             avatar = new GameObject("GhostAvatar").AddComponent<GhostAvatarView>();
             avatar.Build(cam);
+            // 플레이어 공연자: 저장된 캐릭터·의상 색(PlayerLook). 고스트는 위에서 원본 NOVA로 만든다.
+            var look = PlayerLook.Character;
             playerAvatar = new GameObject("PlayerAvatar").AddComponent<GhostAvatarView>();
-            playerAvatar.Build(cam, asGhost: false);
+            playerAvatar.Build(cam, asGhost: false, look, PlayerLook.OutfitOf(look));
+            // 캐릭터 선택 미리보기: 전용 레이어(무대 카메라는 그리지 않음)
+            cam.cullingMask &= ~(1 << AvatarPreview.Layer);
+            preview = new GameObject("AvatarPreview").AddComponent<AvatarPreview>();
+            preview.Build(512, 664);
             // 무대 카메라: 무대 배경(관객·바닥·양옆 조명) + NOVA 그룹(무대 바닥·그림자·위 조명)만, NOVA 발밑을 중심으로
             stageCam = new GameObject("StageCamera").AddComponent<StageCamera>();
-            stageCam.Bind(new Vector2(-GhostAvatarView.StageX, GhostAvatarView.FloorY),
-                stage.BackdropRoot, avatar.transform, playerAvatar.transform);
+            BindStageCamera();
             hud = new GameObject("Hud").AddComponent<PlayHud>();
             hud.Build(cam);
             hud.PauseRequested += Pause;
@@ -170,10 +204,19 @@ namespace Rhythm.Gameplay
             hud.RestartRequested += Begin;
             hud.NextSongRequested += NextSong;
             hud.ScreenModeToggled += ToggleScreenMode;
-            hud.ModeMenuRequested += OpenModeMenu;
+            hud.ModeMenuRequested += MenuOrCancelPractice;
+            hud.PracticeRequested += StartPractice;
+            hud.FullRunRequested += StartFullRun;
             hud.StyleChosen += SelectStyle;
             hud.DifficultyChosen += StartFeatured;
             hud.SettingsRequested += OpenSettings;
+            hud.CharacterRequested += OpenCharacter;
+            hud.Characters.CharacterPicked += PickCharacter;
+            hud.Characters.OutfitPicked += PickOutfit;
+            hud.Characters.PartPicked += PickPart;
+            hud.Characters.PreviewDragged += RotatePreview;
+            hud.Characters.FrontRequested += FrontPreview;
+            hud.Characters.CloseRequested += CloseCharacter;
             var panel = hud.Settings;
             panel.CloseRequested += CloseSettings;
             panel.MeasureRequested += StartCalibration;
@@ -229,10 +272,13 @@ namespace Rhythm.Gameplay
             avatar.gameObject.SetActive(false);
             playerAvatar.gameObject.SetActive(false);
             hud.Settings.Hide();
+            hud.Characters.Hide();
+            preview.SetOpen(false);
             noteField.Clear();
             circleField.Clear();
             stage.ResetLights();
             stageCam.ResetView(); // 연출 상태 초기화(곡 종료 연출 중 메뉴로 가도)
+            EndPracticeState(forgetSource: true);
             state = State.Choosing;
             hud.ShowEntry(EntryInfo());
         }
@@ -269,8 +315,108 @@ namespace Rhythm.Gameplay
                 Difficulty = difficulty,
                 BestEasy = Best(EntryScreen.Easy),
                 BestHard = Best(EntryScreen.Hard),
+                Cover = featured != null ? SongArt.CoverOf(featured.id) : null,
+                CharacterSummary = PlayerLook.Summary,
+                CharacterColor = PlayerLook.Outfit.Top.Original ? PlayerLook.Character.OriginalSwatch : PlayerLook.Outfit.Top.Color,
+                CharacterColorBottom = PlayerLook.Outfit.Bottom.Original ? PlayerLook.Character.OriginalSwatch : PlayerLook.Outfit.Bottom.Color,
                 SettingsSummary = $"설정 · 싱크 {PlaySettings.Format(PlaySettings.InputOffsetMs)} · 효과음 {(hitSoundOn ? "켜짐" : "꺼짐")}",
             };
+        }
+
+        void BindStageCamera() => stageCam.Bind(new Vector2(-GhostAvatarView.StageX, GhostAvatarView.FloorY),
+            stage.BackdropRoot, avatar.transform, playerAvatar.transform);
+
+        // ---------- 내 캐릭터(진입 화면에서만) ----------
+        // 고른 캐릭터·의상 색은 PlayerLook(PlayerPrefs)에 바로 저장되고, 닫을 때 무대 플레이어 공연자에 반영한다.
+        // 고스트 NOVA·판정·곡 시계·기록 키와 무관하다(그림만).
+
+        /// <summary>캐릭터 선택 화면을 연다(진입 화면에서만).</summary>
+        public void OpenCharacter()
+        {
+            if (state != State.Choosing) return;
+            state = State.Character;
+            hud.HideModeMenu();
+            RefreshCharacterPanel();
+        }
+
+        void RefreshCharacterPanel()
+        {
+            var c = PlayerLook.Character;
+            var o = PlayerLook.OutfitOf(c);
+            preview.SetOpen(true);
+            preview.Show(c, o);
+            hud.Characters.Show(c, o, outfitPart, preview.HasModel ? preview.Target : null);
+        }
+
+        /// <summary>색을 바꿀 부위(상의·하의)를 고른다. 저장하지 않는다(화면 상태).</summary>
+        public void PickPart(OutfitPart part)
+        {
+            if (state != State.Character) return;
+            outfitPart = part;
+            RefreshCharacterPanel();
+        }
+
+        /// <summary>미리보기를 돌린다(도, 오른쪽으로 끌면 +). 미리보기 모델에만 쓰이고 무대 공연자와 무관하다.</summary>
+        public void RotatePreview(float degrees)
+        {
+            if (state != State.Character) return;
+            preview.Yaw -= degrees; // 오른쪽으로 끌면 몸 앞이 화면 오른쪽으로
+        }
+
+        /// <summary>미리보기를 정면으로.</summary>
+        public void FrontPreview()
+        {
+            if (state != State.Character) return;
+            preview.ResetYaw();
+        }
+
+        /// <summary>캐릭터를 고른다(에셋이 없는 캐릭터는 무시). 바로 저장된다.</summary>
+        public void PickCharacter(CharacterDef c)
+        {
+            if (state != State.Character || c == null || !c.Available) return;
+            PlayerLook.Character = c;
+            RefreshCharacterPanel();
+        }
+
+        /// <summary>지금 캐릭터의, 고른 부위(상의·하의)의 의상 색을 고른다. 바로 저장된다.</summary>
+        public void PickOutfit(OutfitPreset o)
+        {
+            if (state != State.Character) return;
+            PlayerLook.SetOutfit(PlayerLook.Character, outfitPart, o);
+            RefreshCharacterPanel();
+        }
+
+        /// <summary>캐릭터 선택을 닫고 무대 플레이어 공연자에 반영한 뒤 진입 화면으로.</summary>
+        public void CloseCharacter()
+        {
+            if (state != State.Character) return;
+            preview.SetOpen(false);
+            hud.Characters.Hide();
+            ApplyPlayerLook();
+            state = State.Choosing;
+            hud.ShowEntry(EntryInfo());
+        }
+
+        void CycleCharacter(int dir)
+        {
+            var list = new List<CharacterDef>(PlayerLook.AvailableCharacters());
+            if (list.Count < 2) return;
+            int i = list.IndexOf(PlayerLook.Character);
+            PickCharacter(list[((i + dir) % list.Count + list.Count) % list.Count]);
+        }
+
+        /// <summary>저장된 캐릭터·의상을 플레이어 공연자에 반영한다. 캐릭터가 바뀌면 공연자를 다시 만든다(고스트는 그대로).</summary>
+        void ApplyPlayerLook()
+        {
+            var c = PlayerLook.Character;
+            var o = PlayerLook.OutfitOf(c);
+            if (playerAvatar.Character == c) { playerAvatar.SetOutfit(o); return; }
+            var old = playerAvatar;
+            old.Release();
+            Destroy(old.gameObject);
+            playerAvatar = new GameObject("PlayerAvatar").AddComponent<GhostAvatarView>();
+            playerAvatar.Build(cam, asGhost: false, c, o);
+            BindStageCamera();
         }
 
         /// <summary>진입 화면에서 모드만 바꾼다(시작하지 않음). 저장된다.</summary>
@@ -440,10 +586,11 @@ namespace Rhythm.Gameplay
         /// <summary>목록에서 다른 곡을 무작위로 골라 시작한다.</summary>
         public void NextSong()
         {
-            if (state == State.Settings || state == State.Calibrating) return;
+            if (state == State.Settings || state == State.Calibrating || state == State.Character) return;
             var list = library != null ? library.Playable() : new List<SongLibrary.Entry>();
             current = picker.Pick(list, e => e.id, current?.id);
             versusRequested = false; // 무작위 곡은 기존 흐름(고스트 없음)
+            EndPracticeState(forgetSource: true);
             Begin();
         }
 
@@ -492,15 +639,33 @@ namespace Rhythm.Gameplay
                 ghost = MakeGhost(current, difficulty, style, out var gChart, out var gVer);
                 if (ghost != null && (gVer != chartVersion || gChart.Taps.Count != chart.Taps.Count)) ghost = null;
             }
+            // 놓친 구간 연습: 원래 판과 같은 채보(배치까지)에서 구간만 잘라 같은 음원·곡 시각으로. 고스트·기록 없음.
+            practice = null;
+            if (practiceMode)
+            {
+                var src = practiceSource;
+                if (src != null && src.SongId == songId && src.Difficulty == difficulty && src.Style == style && src.ChartVersion == chartVersion)
+                    practice = PracticePlan.Make(chart, src.Start, src.End, beatTimes, bpm, firstBeat, JudgeWindows.Default, missGrace);
+                if (practice == null) practiceMode = false; // 맞지 않으면 일반 판(원래 흐름)
+            }
+            if (practice != null)
+            {
+                ghost = null;
+                chart = practice.Chart;
+                playStart = practice.PrepStart;
+                fadeStart = practice.JudgeEnd;           // 마지막 판정 유예까지 음악을 그대로 두고, 그 뒤 0.5초에 줄여 끝낸다
+                fadeEnd = practice.JudgeEnd + 0.5;
+                sub = $"{PlayStyles.ShortName(style)} · {difficulty} · 구간 연습 {PracticeRange(practice)}";
+            }
             float tolerance = style == PlayStyle.Circle ? CircleLayout.TouchTolerance : PlayfieldLayout.TouchTolerance;
             session = new TapJudgeSession(chart, JudgeWindows.Default, missGrace, tolerance);
             session.Judged += OnJudged;
             score = new ScoreKeeper(chart.Taps.Count);
             records.Clear();
-            best = BestRecordStore.Load(RecordKey, chartVersion);
+            best = practice != null ? null : BestRecordStore.Load(RecordKey, chartVersion); // 연습은 기록과 비교·저장하지 않는다
 
-            songStart = chart.Sections.Count > 0 ? chart.Sections[0].Start : 0;
-            songEnd = chart.EndTime + 0.5;
+            songStart = practice != null ? practice.PrepStart : chart.Sections.Count > 0 ? chart.Sections[0].Start : 0;
+            songEnd = practice != null ? practice.JudgeEnd : chart.EndTime + 0.5;
 
             if (style == PlayStyle.Circle) { noteField.Clear(); circleField.Init(chart); }
             else { circleField.Clear(); noteField.Init(chart); }
@@ -509,6 +674,7 @@ namespace Rhythm.Gameplay
             hud.SetSections(chart.Sections, songStart, songEnd);
             hud.SetScore(0, 0, null, best != null);
             if (ghost != null) hud.SetGhost(ghost.Record.name, 0, 0); else hud.HideGhost();
+            hud.SetPractice(practice != null ? $"{(string.IsNullOrEmpty(practice.Section) ? "" : practice.Section + " ")}{PracticeRange(practice)}\n대상 노트 {practice.NoteCount}개\n기록·승패 저장 안 함" : null);
             avatar.gameObject.SetActive(ghost != null);
             playerAvatar.gameObject.SetActive(ghost != null);
             avatar.SetTempo(bpm); // 클립 박 간격(곡 템포로 정함)
@@ -534,7 +700,8 @@ namespace Rhythm.Gameplay
             startPending = false;
             if (ghost != null) BeginCountdown();
             else StartClock();
-            Debug.Log($"[Play] 시작: {songTitle} ({PlayStyles.NameOf(style)}, {difficulty}, 노트 {chart.Taps.Count}, {bpm:0.##} BPM, 음원 {playStart:0.00}s부터)");
+            Debug.Log($"[Play] 시작: {songTitle} ({PlayStyles.NameOf(style)}, {difficulty}, 노트 {chart.Taps.Count}, {bpm:0.##} BPM, 음원 {playStart:0.00}s부터)" +
+                      (practice != null ? $" · 구간 연습 {practice.TargetStart:0.00}–{practice.TargetEnd:0.00}s, 판정 끝 {practice.JudgeEnd:0.00}s" : ""));
         }
 
         void BeginCountdown()
@@ -821,9 +988,10 @@ namespace Rhythm.Gameplay
                 cumulative = new List<long>(score.Cumulative).ToArray(),
                 chartVersion = chartVersion,
             };
-            // 코드가 넣은 입력이 섞인 판(자동 검수)은 개인 최고 기록을 건드리지 않는다
-            LastRunSkippedRecord = syntheticRun;
-            bool isNew = !syntheticRun && BestRecordStore.SaveIfBetter(candidate);
+            // 코드가 넣은 입력이 섞인 판(자동 검수)과 구간 연습 판은 개인 최고 기록을 건드리지 않는다
+            bool isPractice = practice != null;
+            LastRunSkippedRecord = syntheticRun || isPractice;
+            bool isNew = !syntheticRun && !isPractice && BestRecordStore.SaveIfBetter(candidate);
             LastOutcome = ghost != null ? Versus.Outcome(display, ghost.FinalScore).ToString() : null;
             pendingResult = new ResultScreen.Info
             {
@@ -840,12 +1008,39 @@ namespace Rhythm.Gameplay
                 GhostName = ghost?.Record.name,
                 GhostScore = ghost?.FinalScore ?? 0,
                 GhostIsSample = ghost != null && ghost.Record.isSample,
-                SongStart = songStart, SongEnd = chart.EndTime,
+                SongStart = songStart, SongEnd = isPractice ? practice.JudgeEnd : chart.EndTime,
+                IsPractice = isPractice,
             };
+            var report = pendingResult.Value.Report;
+            if (isPractice)
+            {
+                var info = pendingResult.Value;
+                info.Caption = $"구간 연습 · {songTitle} · {PlayStyles.ShortName(style)} · {difficulty} · {PracticeRange(practice)}";
+                info.FullRunLabel = practiceSource.Versus ? "같은 상대와 전체 대전  (F)" : "전체 곡 다시  (F)";
+                info.SongStart = practiceSource.Result.SongStart; // 놓친 위치 막대·글자는 원래 판과 같은 곡 시간축
+                info.SongEnd = practiceSource.Result.SongEnd;
+                info.Comparison = LastPracticeComparison = practice.Compare(practiceSource.MissedIndices, records); // 기준 = 원래 판
+                pendingResult = info;
+            }
+            else
+            {
+                // 원래 판: 가장 많이 놓친 구간을 연습할 수 있게 기억한다(한 노트만 놓쳐도)
+                var info = pendingResult.Value;
+                info.CanPractice = report != null && report.MostMissed.HasValue && current != null;
+                pendingResult = info;
+                practiceSource = info.CanPractice ? new PracticeSource
+                {
+                    Song = current, SongId = songId, Difficulty = difficulty, Style = style, ChartVersion = chartVersion,
+                    Versus = versusRequested && ghost != null,
+                    Start = report.MostMissed.Value.Start, End = report.MostMissed.Value.End,
+                    MissedIndices = MissedNoteIndices(records),
+                    Result = info,
+                } : null;
+            }
             Debug.Log($"[Play] 끝: {display:N0}점 (이전 최고 {previous?.ToString("N0") ?? "없음"}), " +
                       $"P{score.CountOf(Grade.Perfect)} G{score.CountOf(Grade.Great)} g{score.CountOf(Grade.Good)} M{score.CountOf(Grade.Miss)}, " +
                       $"빈 입력 {session.StrayPresses}, 화면 {screenMode}, 입력 오프셋 {PlaySettings.Format(PlaySettings.InputOffsetMs)}" +
-                      (syntheticRun ? ", 테스트 입력이라 기록 저장 안 함" : "") +
+                      (syntheticRun ? ", 테스트 입력이라 기록 저장 안 함" : "") + (isPractice ? ", 구간 연습이라 기록 저장 안 함" : "") +
                       (ghost != null ? $", 고스트 {ghost.Record.name} {ghost.FinalScore:N0} → {LastOutcome}" : ""));
         }
 
@@ -859,6 +1054,81 @@ namespace Rhythm.Gameplay
             playerAvatar.gameObject.SetActive(false);
             stageCam.ResetView(); // 결과 화면은 기존 그대로(무대 전체, NOVA 없음)
             hud.ShowEnd(pendingResult.Value);
+        }
+
+        static int[] MissedNoteIndices(List<JudgeRecord> list)
+        {
+            var idx = new List<int>();
+            foreach (var r in list) if (!r.IsHit) idx.Add(r.NoteIndex);
+            return idx.ToArray();
+        }
+
+        /// <summary>마지막 연습 결과의 같은 노트 Miss 비교(검수용, 연습이 아니면 이전 값 그대로).</summary>
+        public PracticeComparison? LastPracticeComparison { get; private set; }
+
+        /// <summary>연습 구간 표기: 원래 결과 화면의 "가장 많이 놓친 구간"과 같은 시간축(원래 판의 곡 시작 기준).</summary>
+        string PracticeRange(PracticePlan p)
+        {
+            double origin = practiceSource != null ? practiceSource.Result.SongStart : 0;
+            string a = UiKit.Clock(p.TargetStart - origin), b = UiKit.Clock(p.TargetEnd - origin);
+            return a == b ? a : $"{a}–{b}";
+        }
+
+        /// <summary>결과 화면 '이 구간 연습': 원래 판(곡·난이도·모드·싱크 보정 그대로)의 가장 많이 놓친 구간만 다시 친다.</summary>
+        public void StartPractice()
+        {
+            if (state != State.Ended || practiceSource == null) return;
+            current = practiceSource.Song;
+            difficulty = practiceSource.Difficulty;   // 저장된 선택은 바꾸지 않는다(원래 판과 같은 값)
+            style = practiceSource.Style;
+            practiceMode = true;
+            Begin();
+        }
+
+        /// <summary>연습 결과 '전체 판 다시': 같은 곡·난이도·모드, 원래 판이 대전이면 같은 NOVA 상대와. 무작위 곡이었으면 솔로.</summary>
+        public void StartFullRun()
+        {
+            if (state != State.Ended || practiceSource == null || practice == null) return;
+            current = practiceSource.Song;
+            difficulty = practiceSource.Difficulty;
+            style = practiceSource.Style;
+            versusRequested = practiceSource.Versus;
+            EndPracticeState(forgetSource: false);
+            Begin();
+        }
+
+        /// <summary>일시정지 창·M 키: 연습 중이면 연습을 그만두고 원래 판 결과로, 아니면 진입 화면.</summary>
+        void MenuOrCancelPractice()
+        {
+            if (practice != null && practiceSource != null && state != State.Choosing && state != State.Ended) CancelPractice(); // 연습 결과 화면의 곡 선택은 그대로 진입 화면
+            else OpenModeMenu();
+        }
+
+        /// <summary>연습을 그만둔다: 원래 판 결과 화면(같은 대전 정보·연습 버튼)으로 돌아간다. 기록은 바뀌지 않는다.</summary>
+        public void CancelPractice()
+        {
+            if (practice == null || practiceSource == null) return;
+            clock.Stop();
+            hud.HidePause();
+            hud.HideCountdown();
+            startPending = false;
+            noteField.Clear();
+            circleField.Clear();
+            stage.ResetLights();
+            stageCam.ResetView();
+            EndPracticeState(forgetSource: false);
+            versusRequested = practiceSource.Versus;
+            resultSaved = resultShown = true;
+            state = State.Ended;
+            hud.ShowEnd(practiceSource.Result);
+        }
+
+        void EndPracticeState(bool forgetSource)
+        {
+            practiceMode = false;
+            practice = null;
+            if (hud != null) hud.SetPractice(null);
+            if (forgetSource) practiceSource = null;
         }
 
         void OnApplicationPause(bool paused)
@@ -907,6 +1177,22 @@ namespace Rhythm.Gameplay
                 else if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) StartFeatured(difficulty);
                 else if (kb.nKey.wasPressedThisFrame) NextSong();
                 else if (kb.sKey.wasPressedThisFrame) OpenSettings();
+                else if (kb.cKey.wasPressedThisFrame) OpenCharacter();
+                return;
+            }
+            if (state == State.Character)
+            {
+                if (kb.escapeKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) CloseCharacter();
+                else if (kb.leftArrowKey.wasPressedThisFrame) CycleCharacter(-1);
+                else if (kb.rightArrowKey.wasPressedThisFrame) CycleCharacter(1);
+                else if (kb.tabKey.wasPressedThisFrame) PickPart(outfitPart == OutfitPart.Top ? OutfitPart.Bottom : OutfitPart.Top);
+                else if (kb.rKey.wasPressedThisFrame) FrontPreview();
+                else
+                {
+                    var digits = new[] { kb.digit1Key, kb.digit2Key, kb.digit3Key, kb.digit4Key };
+                    for (int i = 0; i < digits.Length && i < PlayerLook.Outfits.Length; i++)
+                        if (digits[i].wasPressedThisFrame) { PickOutfit(PlayerLook.Outfits[i]); break; }
+                }
                 return;
             }
             if (state == State.Settings)
@@ -924,7 +1210,9 @@ namespace Rhythm.Gameplay
                 return;
             }
             if (kb.escapeKey.wasPressedThisFrame) { if (state == State.Playing || state == State.Countdown) Pause(); else if (state == State.Paused) Resume(); }
-            if (kb.mKey.wasPressedThisFrame) { OpenModeMenu(); return; }
+            if (kb.mKey.wasPressedThisFrame) { MenuOrCancelPractice(); return; }
+            if (state == State.Ended && kb.pKey.wasPressedThisFrame && hud.Result.PracticeOffered) { StartPractice(); return; }
+            if (state == State.Ended && kb.fKey.wasPressedThisFrame && hud.Result.FullRunOffered) { StartFullRun(); return; }
             if (kb.rKey.wasPressedThisFrame) Begin();
             if (kb.nKey.wasPressedThisFrame) NextSong();
             if (kb.tKey.wasPressedThisFrame) ToggleScreenMode();

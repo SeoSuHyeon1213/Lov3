@@ -10,7 +10,8 @@ namespace Rhythm.UI
     ///
     /// 동선(기본 선택 기준): 화면이 열리면 마지막 모드·난이도가 선택돼 있다 → 난이도 버튼 1번 = 시작.
     /// 모드를 바꾸면 2번. 무작위 곡과 설정은 보조 동작(Ghost/Secondary).
-    /// 카드 왼쪽 정사각형은 곡 아트 자리(GPT 이미지 512×512 예정): 지금은 색 그라데이션과 곡 이름.
+    /// 카드 왼쪽 정사각형은 곡 커버(SongArt). 커버 파일이 없으면 색 그라데이션과 곡 이름으로 대신한다.
+    /// 위계: 곡(커버·제목) → 모드 → 난이도=시작 → 대전 상대(보라, 선택 난이도의 상대 점수 강조) → 보조 동작.
     /// </summary>
     public sealed class EntryScreen : MonoBehaviour
     {
@@ -23,19 +24,35 @@ namespace Rhythm.UI
             public string SettingsSummary;
             public string GhostName;            // null이면 상대 줄 숨김
             public string GhostEasy, GhostHard; // 선택한 모드에서 고스트의 최종 점수
+            public Sprite Cover;                 // 곡 커버(없으면 그라데이션 + 곡 이름)
+            public string CharacterSummary;      // "NOVA · 코발트"(내 캐릭터 버튼)
+            public Color CharacterColor;         // 버튼 점 색(상의)
+            public Color CharacterColorBottom;   // 버튼 둘째 점 색(하의)
         }
+
+        /// <summary>키보드 안내를 보일지: 모바일에서는 숨긴다. 검수용으로 강제할 수 있다(null = 실제 플랫폼).</summary>
+        public static bool? MobileOverride;
+        static bool IsMobile => MobileOverride ?? Application.isMobilePlatform;
 
         public const string Easy = "쉬움", Hard = "어려움";
 
         public event Action<PlayStyle> StyleSelected;
         public event Action<string> DifficultyChosen;
-        public event Action RandomRequested, SettingsRequested;
+        public event Action RandomRequested, SettingsRequested, CharacterRequested;
 
         GameObject root;
-        Text title, meta, bestEasy, bestHard, settingsLabel, artTitle;
+        Text title, meta, bestEasy, bestHard, settingsLabel, artTitle, keysHint;
+        Image artImage, artGlow, coverImage;
+        /// <summary>커버 그림이 적용됐는지(검수용).</summary>
+        public bool CoverShown => coverImage != null && coverImage.gameObject.activeSelf && coverImage.sprite != null && coverImage.sprite == shownCover;
+        /// <summary>커버 대신 그리는 곡 이름이 보이는지(검수용: 커버가 있으면 아트 위 글자 없음).</summary>
+        public bool ArtTextVisible => artTitle != null && artTitle.gameObject.activeSelf;
+        Sprite shownCover;
+        public bool KeysHintVisible => keysHint != null && keysHint.gameObject.activeSelf;
+        public RectTransform ArtRect => artImage.rectTransform;
         Button lane, circle;
         GameObject ghostStrip;
-        Text ghostName, ghostTarget;
+        Text ghostName, ghostTarget, ghostInitial;
         public RectTransform GhostStrip => ghostStrip != null ? (RectTransform)ghostStrip.transform : null;
         public string GhostTargetText => ghostTarget.text;
         public Button EasyButton { get; private set; }
@@ -44,6 +61,10 @@ namespace Rhythm.UI
         public Button CircleButton => circle;
         public Button RandomButton { get; private set; }
         public Button SettingsButton { get; private set; }
+        public Button CharacterButton { get; private set; }
+        Text characterLabel;
+        Image characterDot, characterDotBottom;
+        public string CharacterLabelText => characterLabel.text;
         public RectTransform Content { get; private set; }
 
         public bool IsOpen => root != null && root.activeSelf;
@@ -63,6 +84,17 @@ namespace Rhythm.UI
             ((RectTransform)SettingsButton.transform).Place(new Vector2(1, 1), new Vector2(-24, -18), new Vector2(300, 44));
             settingsLabel = UiKit.Label(SettingsButton.transform, "Label", "", UiKit.Body, UiKit.Text, TextAnchor.MiddleCenter, bold: true);
             settingsLabel.rectTransform.Stretch();
+            // 내 캐릭터(설정 왼쪽): 의상 색 점 + "내 캐릭터 · NOVA · 코발트"
+            CharacterButton = UiKit.Button(Content, "Character", null, UiKit.ButtonKind.Secondary, new Vector2(250, 44), () => CharacterRequested?.Invoke());
+            ((RectTransform)CharacterButton.transform).Place(new Vector2(1, 1), new Vector2(-336, -18), new Vector2(250, 44));
+            characterDot = UiKit.Image(CharacterButton.transform, "Dot", Color.white);
+            characterDot.sprite = SpriteFactory.Circle;
+            characterDot.rectTransform.Place(new Vector2(0, 0.5f), new Vector2(12, 5), new Vector2(12, 12)).pivot = new Vector2(0, 0.5f);
+            characterDotBottom = UiKit.Image(CharacterButton.transform, "DotBottom", Color.white); // 상의(위)·하의(아래) 두 점
+            characterDotBottom.sprite = SpriteFactory.Circle;
+            characterDotBottom.rectTransform.Place(new Vector2(0, 0.5f), new Vector2(20, -5), new Vector2(12, 12)).pivot = new Vector2(0, 0.5f);
+            characterLabel = UiKit.Label(CharacterButton.transform, "Label", "", UiKit.Body, UiKit.Text, TextAnchor.MiddleLeft, bold: true);
+            characterLabel.rectTransform.Place(new Vector2(0, 0.5f), new Vector2(40, 0), new Vector2(200, 24)).pivot = new Vector2(0, 0.5f);
 
             // 곡 카드
             var card = UiKit.PanelBox(Content, "SongCard").rectTransform
@@ -70,15 +102,19 @@ namespace Rhythm.UI
             card.pivot = new Vector2(0.5f, 0.5f);
 
             // 곡 아트 자리(정사각형)
-            var art = UiKit.Image(card, "Art", UiKit.Raised, rounded: true).rectTransform
-                .Place(new Vector2(0, 1), new Vector2(24, -24), new Vector2(264, 264));
-            var glow = UiKit.Image(art, "Glow", new Color(UiKit.Accent.r, UiKit.Accent.g, UiKit.Accent.b, 0.35f));
-            glow.sprite = SpriteFactory.FadeUp;
-            glow.rectTransform.Stretch();
+            artImage = UiKit.Image(card, "Art", UiKit.Raised, rounded: true);
+            var art = artImage.rectTransform.Place(new Vector2(0, 1), new Vector2(24, -24), new Vector2(264, 264));
+            artGlow = UiKit.Image(art, "Glow", new Color(UiKit.Accent.r, UiKit.Accent.g, UiKit.Accent.b, 0.35f));
+            artGlow.sprite = SpriteFactory.FadeUp;
+            artGlow.rectTransform.Stretch();
             artTitle = UiKit.Label(art, "ArtTitle", "", 54, new Color(1, 1, 1, 0.92f), TextAnchor.MiddleCenter, bold: true);
             artTitle.rectTransform.Stretch();
-            UiKit.Label(art, "ArtNote", "곡 아트 자리", UiKit.Caption, new Color(1, 1, 1, 0.45f), TextAnchor.LowerCenter)
-                .rectTransform.Place(new Vector2(0.5f, 0), new Vector2(0, 12), new Vector2(200, 16)).pivot = new Vector2(0.5f, 0);
+            // 커버: 둥근 아트 칸으로 잘라 보인다(카드 모서리와 같은 둥글기)
+            artImage.gameObject.AddComponent<Mask>().showMaskGraphic = true;
+            coverImage = UiKit.Image(art, "Cover", Color.white);
+            coverImage.rectTransform.Stretch();
+            coverImage.preserveAspect = false;
+            coverImage.gameObject.SetActive(false);
 
             // 오른쪽 정보 열
             const float X = 316;
@@ -113,20 +149,22 @@ namespace Rhythm.UI
             var avatar = UiKit.Image(strip, "AvatarSlot", UiKit.Raised, rounded: true).rectTransform
                 .Place(new Vector2(0, 0.5f), new Vector2(12, 0), new Vector2(36, 36));
             avatar.pivot = new Vector2(0, 0.5f);
-            UiKit.Outline(avatar.GetComponent<Image>(), UiKit.LateText);
-            UiKit.Label(avatar, "Initial", "G", UiKit.Heading, UiKit.LateText, TextAnchor.MiddleCenter, bold: true).rectTransform.Stretch();
-            UiKit.Label(strip, "Vs", "VS", UiKit.Caption, UiKit.LateText, TextAnchor.MiddleLeft, bold: true)
-                .rectTransform.Place(new Vector2(0, 0.5f), new Vector2(58, 0), new Vector2(26, 20)).pivot = new Vector2(0, 0.5f);
+            // 고스트 정체성 = 보라(무대 오른쪽 조명과 같은 색). 주황은 늦음·뒤짐 의미로만 남긴다.
+            UiKit.Outline(avatar.GetComponent<Image>(), UiKit.Ghost);
+            ghostInitial = UiKit.Label(avatar, "Initial", "G", UiKit.Heading, UiKit.Ghost, TextAnchor.MiddleCenter, bold: true);
+            ghostInitial.rectTransform.Stretch();
+            UiKit.Label(strip, "Vs", "대전 상대", UiKit.Caption, UiKit.Ghost, TextAnchor.MiddleLeft, bold: true)
+                .rectTransform.Place(new Vector2(0, 0.5f), new Vector2(58, 0), new Vector2(64, 20)).pivot = new Vector2(0, 0.5f);
             ghostName = UiKit.Label(strip, "Name", "", UiKit.Heading, UiKit.Text, TextAnchor.MiddleLeft, bold: true);
-            ghostName.rectTransform.Place(new Vector2(0, 0.5f), new Vector2(86, 0), new Vector2(300, 24)).pivot = new Vector2(0, 0.5f);
+            ghostName.rectTransform.Place(new Vector2(0, 0.5f), new Vector2(124, 0), new Vector2(300, 24)).pivot = new Vector2(0, 0.5f);
             ghostTarget = UiKit.Label(strip, "Target", "", UiKit.Body, UiKit.Muted, TextAnchor.MiddleRight);
             ghostTarget.rectTransform.Place(new Vector2(1, 0.5f), new Vector2(-16, 0), new Vector2(380, 24)).pivot = new Vector2(1, 0.5f);
 
             // 아래: 보조 동작과 키 안내
             RandomButton = UiKit.Button(Content, "Random", "무작위 곡으로 시작  (N)", UiKit.ButtonKind.Ghost, new Vector2(260, UiKit.GhostH), () => RandomRequested?.Invoke());
             ((RectTransform)RandomButton.transform).Place(new Vector2(0.5f, 0), new Vector2(0, 26), new Vector2(260, UiKit.GhostH));
-            UiKit.Label(Content, "Keys", "키보드  1·2 모드 · E 쉬움 · H 어려움 · S 설정", UiKit.Caption, UiKit.Subtle, TextAnchor.LowerRight)
-                .rectTransform.Place(new Vector2(1, 0), new Vector2(-28, 20), new Vector2(360, 18));
+            keysHint = UiKit.Label(Content, "Keys", "키보드  1·2 모드 · E 쉬움 · H 어려움 · C 캐릭터 · S 설정", UiKit.Caption, UiKit.Subtle, TextAnchor.LowerRight);
+            keysHint.rectTransform.Place(new Vector2(1, 0), new Vector2(-28, 20), new Vector2(420, 18));
 
             root.SetActive(false);
         }
@@ -142,15 +180,30 @@ namespace Rhythm.UI
         {
             title.text = info.Title;
             artTitle.text = info.Title;
+            // 커버가 있으면 그림만(글자 없음), 없으면 그라데이션 + 곡 이름
+            shownCover = info.Cover;
+            coverImage.sprite = info.Cover;
+            coverImage.gameObject.SetActive(info.Cover != null);
+            artGlow.gameObject.SetActive(info.Cover == null);
+            artTitle.gameObject.SetActive(info.Cover == null);
+            keysHint.gameObject.SetActive(!IsMobile);
             meta.text = info.Meta;
             bestEasy.text = $"최고 {info.BestEasy}";
             bestHard.text = $"최고 {info.BestHard}";
             settingsLabel.text = info.SettingsSummary;
+            characterLabel.text = $"내 캐릭터  <color=#a49dbd>{info.CharacterSummary}</color>";
+            characterDot.color = info.CharacterColor.a > 0 ? info.CharacterColor : UiKit.Accent;
+            characterDotBottom.color = info.CharacterColorBottom.a > 0 ? info.CharacterColorBottom : characterDot.color;
             ghostStrip.SetActive(!string.IsNullOrEmpty(info.GhostName));
             if (!string.IsNullOrEmpty(info.GhostName))
             {
                 ghostName.text = $"{info.GhostName}  <size=12><color=#a49dbd>고스트 · 미리 만든 연습 상대</color></size>";
-                ghostTarget.text = $"상대 점수  쉬움 {info.GhostEasy ?? "—"} · 어려움 {info.GhostHard ?? "—"}";
+                ghostInitial.text = info.GhostName.Substring(0, 1);
+                // 선택한 난이도의 상대 점수를 앞에 굵게(지금 누르면 붙는 상대), 다른 난이도는 흐리게
+                bool hardSel = info.Difficulty != Easy;
+                string sel = hardSel ? $"어려움 {info.GhostHard ?? "—"}" : $"쉬움 {info.GhostEasy ?? "—"}";
+                string other = hardSel ? $"쉬움 {info.GhostEasy ?? "—"}" : $"어려움 {info.GhostHard ?? "—"}";
+                ghostTarget.text = $"목표  <b><color=#ece9f4>{sel}</color></b>   <size=12>{other}</size>";
             }
             SetSelected(lane, info.Style == PlayStyle.Lane);
             SetSelected(circle, info.Style == PlayStyle.Circle);

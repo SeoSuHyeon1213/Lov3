@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using NUnit.Framework;
 using Rhythm.Core;
 using Rhythm.Settings;
@@ -192,8 +192,10 @@ namespace Rhythm.Tests
             }
             // 2026-12-04 후렴 난이도별 채보 개편(쉬움 킥·클랩 중심, 어려움 공통 4분 + 저역 8분 뒷박 + 화음 전환 동시치기):
             // 55 → 56, 91 → 128. 근거: Reviews/edm_chorus_evidence.txt, 이전 채보 Reviews/edm.before-chorus-rework.json
-            Assert.AreEqual(56, easy.Taps.Count);
-            Assert.AreEqual(128, hard.Taps.Count);
+            // 2026-12-05 도입 익히기(쉬움·어려움 공통 정박 12개: 한 열 탭 → 인접 열 연속 탭 → 방향 전환): 56 → 68, 128 → 140.
+            // 근거: Reviews/chart_tools/edm_chorus_chart.py INTRO, 이전 채보 Reviews/edm.before-intro-teach.json
+            Assert.AreEqual(68, easy.Taps.Count);
+            Assert.AreEqual(140, hard.Taps.Count);
         }
     }
 }

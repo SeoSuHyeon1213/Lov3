@@ -81,9 +81,14 @@ string Summ(List<JudgeRecord> recs)
 }
 
 // 감시용 최고 기록: 낮은 점수라 저장 경로가 열려 있으면 반드시 덮어써진다
+// (임시 폴더의 같은 채보·규칙 버전 파일. 실제 사용자 기록 폴더는 건드리지 않음)
+string guardDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "lov3_sync_check");
+System.IO.Directory.CreateDirectory(guardDir);
+BestRecordStore.Directory = guardDir;
 var guardKey = BestRecordStore.KeyOf("edm", "어려움");
-string guardPath = System.IO.Path.Combine(Application.persistentDataPath, $"best_{guardKey}.json");
-System.IO.File.WriteAllText(guardPath, JsonUtility.ToJson(new BestRecord { key = guardKey, score = 1, maxCombo = 1, cumulative = new long[0], savedAtUtc = "sentinel" }));
+string guardVer = Rhythm.Core.ChartVersion.Of(Rhythm.Songs.SongChartFile.FromJson(System.IO.File.ReadAllText("Assets/_Project/Songs/Charts/edm.json")).ToChart("어려움"));
+string guardPath = BestRecordStore.PathOf(guardKey, guardVer);
+System.IO.File.WriteAllText(guardPath, JsonUtility.ToJson(new BestRecord { key = guardKey, score = 1, maxCombo = 1, cumulative = new long[0], savedAtUtc = "sentinel", chartVersion = guardVer, ruleVersion = Rhythm.Core.ScoreRules.Version }));
 string guardBefore = System.IO.File.ReadAllText(guardPath);
 
 // 보정 전(0ms): 처음 24노트
@@ -102,6 +107,7 @@ await Wait.Until(() => typeof(PlayController).GetField("state", F).GetValue(pc).
 await Shot("Screenshots/sync_end_skip_record.png");
 log.AppendLine($"보정 후({saved}ms) 전체 {after.chart.Taps.Count}노트: {Summ(after.recs)}");
 log.AppendLine($"기록 저장 건너뜀={pc.LastRunSkippedRecord}, 감시 파일 그대로={System.IO.File.ReadAllText(guardPath) == guardBefore}");
-System.IO.File.Delete(guardPath);
-log.AppendLine($"감시 파일 삭제, 남은 기록 파일 {System.IO.Directory.GetFiles(Application.persistentDataPath, "best_*").Length}개");
+BestRecordStore.Directory = null;
+System.IO.Directory.Delete(guardDir, true);
+log.AppendLine($"임시 감시 폴더 삭제, 사용자 기록 폴더 best_* {System.IO.Directory.GetFiles(Application.persistentDataPath, "best_*").Length}개");
 return log.ToString();

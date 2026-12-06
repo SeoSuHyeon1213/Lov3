@@ -40,6 +40,7 @@ foreach (var lean in new[] { 1, -1 })
     }
     await RealWait(0.3);
     typeof(PlayController).GetMethod("End", F).Invoke(pc, null);
+    await Wait.Until(() => typeof(PlayController).GetField("state", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pc).ToString() == "Ended", 5000); // 고스트 판: 곡 종료 연출 뒤 결과
     await RealWait(0.2);
     var r = pc.LastReport;
     log.AppendLine($"[{tag}] 히트 {r.Hits} 빠름 {r.Early} 늦음 {r.Late} 정확 {r.Exact} 중앙값 {JudgeText.Signed(r.MedianDelta)} → 화면 안내: {note.text.Replace("\n", " / ")} | 글자 폭 {note.preferredWidth:0}/{note.rectTransform.rect.width:0} 들어감 {note.preferredWidth <= note.rectTransform.rect.width}");

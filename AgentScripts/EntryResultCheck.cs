@@ -49,11 +49,14 @@ void Tap(Button b, string name)
 void ToggleAspect() => typeof(PlayController).GetMethod("ToggleScreenMode", F).Invoke(pc, null);
 string State() => typeof(PlayController).GetField("state", F).GetValue(pc).ToString();
 
-// 감시용 최고 기록(쉬움·기본)
-string dir = Application.persistentDataPath;
+// 감시용 최고 기록(쉬움·기본): 임시 폴더의 같은 채보·규칙 버전 파일(실제 사용자 기록 폴더는 건드리지 않음)
+string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "lov3_entry_check");
+System.IO.Directory.CreateDirectory(dir);
+BestRecordStore.Directory = dir;
 string sentinelKey = BestRecordStore.KeyOf("edm", "쉬움");
-string sentinelPath = System.IO.Path.Combine(dir, $"best_{sentinelKey}.json");
-System.IO.File.WriteAllText(sentinelPath, JsonUtility.ToJson(new BestRecord { key = sentinelKey, score = 123456, maxCombo = 3, cumulative = new long[0], savedAtUtc = "sentinel" }));
+string sentinelVer = Rhythm.Core.ChartVersion.Of(Rhythm.Songs.SongChartFile.FromJson(System.IO.File.ReadAllText("Assets/_Project/Songs/Charts/edm.json")).ToChart("쉬움"));
+string sentinelPath = BestRecordStore.PathOf(sentinelKey, sentinelVer);
+System.IO.File.WriteAllText(sentinelPath, JsonUtility.ToJson(new BestRecord { key = sentinelKey, score = 123456, maxCombo = 3, cumulative = new long[0], savedAtUtc = "sentinel", chartVersion = sentinelVer, ruleVersion = Rhythm.Core.ScoreRules.Version }));
 string sentinelBefore = System.IO.File.ReadAllText(sentinelPath);
 
 await Wait.Until(() => Time.frameCount > 15, 10000);
@@ -105,6 +108,7 @@ var field = cam.WorldToScreenPoint(new Vector3(PlayfieldLayout.HalfWidth * 0.95f
 pi.Inject(new PressInput.Press { Realtime = Time.realtimeSinceStartupAsDouble, ScreenPosition = field, FingerId = 0 });
 await Wait.Until(() => Time.frameCount % 4 == 0, 1000);
 typeof(PlayController).GetMethod("End", F).Invoke(pc, null); // 입력 없이 종료 → 히트 표본 없음
+await Wait.Until(() => typeof(PlayController).GetField("state", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pc).ToString() == "Ended", 5000); // 고스트 판: 곡 종료 연출 뒤 결과
 var rep2 = pc.LastReport;
 log.AppendLine($"결과2(입력 없음): 히트 {rep2.Hits}, 표본 {rep2.HasTimingSample}, 기록 건너뜀 {pc.LastRunSkippedRecord}");
 await Shot("Screenshots/ui_result_empty.png");
@@ -122,5 +126,7 @@ pc.OpenModeMenu();
 log.AppendLine($"진입 재표시: 어려움 버튼이 주 동작 {((Image)hud.Entry.HardButton.targetGraphic).color == UiKit.Accent}, 쉬움 보조 {((Image)hud.Entry.EasyButton.targetGraphic).color == UiKit.Panel}");
 log.AppendLine($"PlayerPrefs: play_style={PlayerPrefs.GetInt("play_style")}, difficulty={PlayerPrefs.GetString("difficulty")}");
 log.AppendLine($"감시 기록 그대로 {System.IO.File.ReadAllText(sentinelPath) == sentinelBefore}, 기록 파일 {string.Join(",", System.IO.Directory.GetFiles(dir, "best_*").Select(System.IO.Path.GetFileName))}");
-System.IO.File.Delete(sentinelPath);
+log.AppendLine($"사용자 기록 폴더 best_* {System.IO.Directory.GetFiles(Application.persistentDataPath, "best_*").Length}개");
+BestRecordStore.Directory = null;
+System.IO.Directory.Delete(dir, true);
 return log.ToString();

@@ -30,8 +30,13 @@ namespace Rhythm.UI
         public event Action<string> DifficultyChosen;
         /// <summary>진입 화면에서 설정(싱크 보정·효과음)을 열 때.</summary>
         public event Action SettingsRequested;
+        /// <summary>진입 화면에서 내 캐릭터(캐릭터·의상 색)를 열 때.</summary>
+        public event Action CharacterRequested;
+        /// <summary>결과 화면: 가장 많이 놓친 구간 연습 / 연습 결과에서 전체 판 다시.</summary>
+        public event Action PracticeRequested, FullRunRequested;
 
         public SettingsPanel Settings { get; private set; }
+        public CharacterPanel Characters { get; private set; }
         public EntryScreen Entry { get; private set; }
         public ResultScreen Result { get; private set; }
 
@@ -92,6 +97,8 @@ namespace Rhythm.UI
             Result.RetryRequested += () => RestartRequested?.Invoke();
             Result.MenuRequested += () => ModeMenuRequested?.Invoke();
             Result.RandomRequested += () => NextSongRequested?.Invoke();
+            Result.PracticeRequested += () => PracticeRequested?.Invoke();
+            Result.FullRunRequested += () => FullRunRequested?.Invoke();
 
             Entry = UiKit.Rect(transform, "Entry").Stretch().gameObject.AddComponent<EntryScreen>();
             Entry.Build(Entry.transform);
@@ -100,9 +107,13 @@ namespace Rhythm.UI
             Entry.DifficultyChosen += d => DifficultyChosen?.Invoke(d);
             Entry.RandomRequested += () => NextSongRequested?.Invoke();
             Entry.SettingsRequested += () => SettingsRequested?.Invoke();
+            Entry.CharacterRequested += () => CharacterRequested?.Invoke();
 
             Settings = UiKit.Rect(transform, "Settings").Stretch().gameObject.AddComponent<SettingsPanel>();
             Settings.Build(Settings.transform, cam);
+
+            Characters = UiKit.Rect(transform, "Characters").Stretch().gameObject.AddComponent<CharacterPanel>();
+            Characters.Build(Characters.transform);
 
             playHud.Add(score.transform.parent.gameObject);
             playHud.Add(progressBar.gameObject);
@@ -131,7 +142,7 @@ namespace Rhythm.UI
 
             // 고스트 대전 줄: 세로로 쌓는다("VS NOVA" / 점수 차 칩(앞섬·뒤짐 글자 + 색) / 고스트 현재 점수). 16:9의 좁은 왼쪽 칸(약 149)에서도 플레이필드 경계를 넘지 않게 폭 124.
             ghostRow = UiKit.Rect(root, "Ghost").Place(new Vector2(0, 1), new Vector2(0, -66), new Vector2(124, 80));
-            ghostLabel = UiKit.Label(ghostRow, "Label", "", UiKit.Caption, UiKit.Muted, TextAnchor.MiddleLeft, bold: true);
+            ghostLabel = UiKit.Label(ghostRow, "Label", "", UiKit.Caption, UiKit.Ghost, TextAnchor.MiddleLeft, bold: true); // 고스트 = 보라(무대 오른쪽 조명)
             ghostLabel.rectTransform.Place(new Vector2(0, 1), Vector2.zero, new Vector2(124, 20));
             ghostChip = UiKit.Image(ghostRow, "DiffChip", UiKit.Accent, rounded: true);
             ghostChip.rectTransform.Place(new Vector2(0, 1), new Vector2(0, -22), new Vector2(124, 28));
@@ -140,6 +151,39 @@ namespace Rhythm.UI
             ghostScore = UiKit.Label(ghostRow, "GhostScore", "", UiKit.Caption, UiKit.Muted, TextAnchor.MiddleLeft);
             ghostScore.rectTransform.Place(new Vector2(0, 1), new Vector2(0, -54), new Vector2(124, 22));
             ghostRow.gameObject.SetActive(false);
+
+            // 구간 연습 표시(고스트 줄 자리): "구간 연습" 칩 + 대상·저장 안 함 안내. 연습 판에는 고스트가 없다.
+            practiceRow = UiKit.Rect(root, "Practice").Place(new Vector2(0, 1), new Vector2(0, -40), new Vector2(124, 104));
+            var chip = UiKit.Image(practiceRow, "Chip", UiKit.EarlyText, rounded: true); // 앞섬(청록)·뒤짐(주황)과 다른 색
+            chip.rectTransform.Place(new Vector2(0, 1), Vector2.zero, new Vector2(124, 28));
+            UiKit.Label(chip.transform, "Value", "구간 연습", 15, UiKit.Ink, TextAnchor.MiddleCenter, bold: true).rectTransform.Stretch();
+            practiceDetail = UiKit.Label(practiceRow, "Detail", "", UiKit.Caption, UiKit.Muted, TextAnchor.UpperLeft);
+            practiceDetail.rectTransform.Place(new Vector2(0, 1), new Vector2(0, -32), new Vector2(124, 70));
+            practiceRow.gameObject.SetActive(false);
+        }
+
+        RectTransform practiceRow;
+        Text practiceDetail, pauseRestartLabel, pauseMenuLabel;
+        /// <summary>일시정지 창의 처음부터·곡 선택 버튼 글자(검수용).</summary>
+        public string PauseRestartText => pauseRestartLabel.text;
+        public string PauseMenuText => pauseMenuLabel.text;
+        bool practicing;
+        /// <summary>구간 연습 표시가 보이는지(검수용).</summary>
+        public bool PracticeVisible => practiceRow.gameObject.activeInHierarchy;
+        public string PracticeDetailText => practiceDetail.text;
+        public RectTransform PracticeRowRect => practiceRow;
+
+        /// <summary>구간 연습 판이면 연습 표시를 켜고 최고 기록 대비(페이스)를 숨긴다. null이면 끈다.</summary>
+        public void SetPractice(string detail)
+        {
+            practicing = detail != null;
+            practiceRow.gameObject.SetActive(practicing);
+            practiceDetail.text = detail ?? "";
+            paceLabel.gameObject.SetActive(!practicing);
+            if (practicing) paceChip.gameObject.SetActive(false);
+            // 일시정지 창: 연습 판은 구간 처음부터 / 연습 그만(원래 판 결과로)
+            pauseRestartLabel.text = practicing ? "구간 처음부터" : "처음부터";
+            pauseMenuLabel.text = practicing ? "연습 그만 · 원래 결과로" : "곡 선택";
         }
 
         // ---------- 고스트 대전 ----------
@@ -275,11 +319,11 @@ namespace Rhythm.UI
             layout.spacing = 10; layout.childControlHeight = false; layout.childControlWidth = true; layout.childForceExpandHeight = false;
 
             UiKit.Button(col, "Resume", "계속하기 (1초 되감기)", UiKit.ButtonKind.Primary, new Vector2(284, UiKit.PrimaryH), () => ResumeRequested?.Invoke());
-            UiKit.Button(col, "Restart", "처음부터", UiKit.ButtonKind.Secondary, new Vector2(284, UiKit.SecondaryH), () => RestartRequested?.Invoke());
+            pauseRestartLabel = UiKit.Button(col, "Restart", "처음부터", UiKit.ButtonKind.Secondary, new Vector2(284, UiKit.SecondaryH), () => RestartRequested?.Invoke()).GetComponentInChildren<Text>();
             var mode = UiKit.Button(col, "ScreenMode", "", UiKit.ButtonKind.Secondary, new Vector2(284, UiKit.SecondaryH), () => ScreenModeToggled?.Invoke());
             screenModeLabel = UiKit.Label(mode.transform, "Label", "", 15, UiKit.Text, TextAnchor.MiddleCenter, bold: true);
             screenModeLabel.rectTransform.Stretch();
-            UiKit.Button(col, "Menu", "곡 선택", UiKit.ButtonKind.Secondary, new Vector2(284, UiKit.SecondaryH), () => ModeMenuRequested?.Invoke());
+            pauseMenuLabel = UiKit.Button(col, "Menu", "곡 선택", UiKit.ButtonKind.Secondary, new Vector2(284, UiKit.SecondaryH), () => ModeMenuRequested?.Invoke()).GetComponentInChildren<Text>();
             pauseOverlay.SetActive(false);
         }
 
@@ -308,6 +352,7 @@ namespace Rhythm.UI
             Result.Hide();
             Entry.Hide();
             Settings.Hide();
+            Characters.Hide();
             SetPlayHudVisible(true);
             SetScore(0, 0, null, hasBest: false);
             SetProgress(0);
@@ -319,7 +364,8 @@ namespace Rhythm.UI
             combo.text = comboCount >= 2 ? comboCount.ToString() : "";
             comboCaption.enabled = comboCount >= 2;
 
-            if (!hasBest)
+            if (practicing) paceChip.gameObject.SetActive(false); // 연습 판은 기록과 비교하지 않는다
+            else if (!hasBest)
             {
                 paceLabel.text = "첫 기록 도전";
                 paceChip.gameObject.SetActive(false);
